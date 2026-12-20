@@ -152,6 +152,76 @@ for (metric, readings) in edgeReadouts {
         }
     }
 }
+// Status images are keyed by visible geometry and readings, not wall time.
+// Exact samples stay untouched so the panel can still expose the true peaks.
+let quiet = (0...120).map {
+    TrayPoint(sample(Double($0) * 5, user: 5, system: 10, receive: 1024, send: 2048, watts: 30))
+}
+let shifted = (1...121).map {
+    TrayPoint(sample(Double($0) * 5, user: 5, system: 10, receive: 1024, send: 2048, watts: 30))
+}
+func column(_ history: [TrayPoint], _ metric: TrayMetric, style: TrayStyle = .graphsAndValues) -> StatusColumn {
+    StatusColumn(metric: metric, value: history.last?.readout(metric, compact: true) ?? "—",
+                 points: history, interval: 5, style: style)
+}
+for metric in TrayMetric.allCases {
+    let current = column(quiet, metric)
+    check(current == column(shifted, metric), "Identical graphs at new timestamps should reuse the same image")
+    check(current.segments.flatMap { $0 }.count <= 40, "Keep sparkline geometry proportional to its pixel width")
+    check(column(quiet, metric, style: .values).segments.isEmpty, "Values-only mode needs no graph history")
+}
+var bursts = quiet
+bursts[22] = TrayPoint(sample(110, user: 80, system: 20, watts: 126.5))
+let burstCPU = column(bursts, .cpu)
+check(burstCPU != column(quiet, .cpu) && burstCPU.segments.first?.contains { $0.y == 1 } == true,
+      "Retain one-sample peaks even when several points share a pixel")
+check(column(bursts, .power).powerScale == 150, "Power tooltip and plot must share their scale")
+check(column(wattPoints, .power).segments.count == 3, "Status graph preserves missing readings and sleep gaps")
+
+// One menu image may be requested by light and dark displays in succession.
+// Both must read correctly without another sample or image replacement.
+let statusGraphic = TrayGraphic(columns: [column(quiet, .cpu)], style: .graphsAndValues)
+let statusImage = statusGraphic.makeImage()
+for scale in [1, 2] {
+    let light = statusGraphic.raster(dark: false, scale: scale)!
+    let dark = statusGraphic.raster(dark: true, scale: scale)!
+    check(light !== dark && light === statusGraphic.raster(dark: false, scale: scale) &&
+          dark === statusGraphic.raster(dark: true, scale: scale), "Each display must reuse its rendered frame")
+    check(light.width == Int(statusImage.size.width) * scale && dark.height == 22 * scale,
+          "Render at the native menu-bar resolution")
+    for name in [NSAppearance.Name.aqua, .darkAqua, .aqua, .darkAqua] {
+        NSAppearance(named: name)!.performAsCurrentDrawingAppearance {
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: light.width, pixelsHigh: light.height,
+                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)!
+            NSGraphicsContext.current!.cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            statusImage.draw(in: NSRect(origin: .zero, size: statusImage.size), from: .zero, operation: .copy, fraction: 1)
+            NSGraphicsContext.restoreGraphicsState()
+            var legible = 0
+            for x in 0..<(32 * scale) {
+                for y in 0..<rep.pixelsHigh {
+                    guard let pixel = rep.colorAt(x: x, y: y), pixel.alphaComponent > 0.8 else { continue }
+                    if name == .darkAqua ? pixel.redComponent > 0.9 : pixel.redComponent < 0.2 { legible += 1 }
+                }
+            }
+            check(legible > 20, "Status text must follow the current display on every redraw")
+        }
+    }
+}
+
+var fullSample = second
+fullSample.processes = [ProcessSample(pid: 42, name: "Example", cpuPercent: nil, residentBytes: 8)]
+fullSample.detail?.cores = [CoreUsage(index: 1, percent: 60)]
+fullSample.detail?.interfaces = [InterfaceUsage(name: "en0", inBytesPerSecond: 12_345, outBytesPerSecond: 678)]
+fullSample.detail?.hardwareSensors = [HardwareSensorReading(id: "test", name: "GPU", group: "GPU", value: 40, unit: "°C")]
+let lightweight = fullSample.traySnapshot
+check(lightweight.processes.isEmpty && lightweight.detail?.cores.isEmpty == true &&
+      lightweight.detail?.interfaces.isEmpty == true && lightweight.detail?.hardwareSensors == nil &&
+      fullSample.processes.count == 1 && lightweight.networkInBytesPerSecond == second.networkInBytesPerSecond,
+      "The tray must not retain dashboard-only details or mutate the source sample")
+
 check(TrayMetric.allCases.map(\.section) == [.compute, .compute, .compute, .io, .network, .sensors],
       "Each status readout must link to a dashboard page containing that metric")
 let panel = TrayPanel()
@@ -199,6 +269,49 @@ check((memoryButton.accessibilityValue() as? String)?.localizedCaseInsensitiveCo
       && (dashboardPie.accessibilityValue() as? String)?.localizedCaseInsensitiveContains("unavailable") == true,
       "VoiceOver must distinguish a missing RAM reading from a measured zero")
 
+// Switching the panel's window reads the same buffered observations. Exercise
+// one complete 30-second cadence and an older peak outside the short range.
+let slowReadings = (0...20).map { i -> SystemSample in
+    let cpu: Double = i == 8 ? 83 : 9
+    let rate: Double = i == 13 ? 40_000 : 1024
+    let watts: Double = i == 8 ? 180 : (i == 13 ? 99 : 24)
+    return sample(Double(i) * 30, user: cpu, system: 2, receive: rate, send: 512, watts: watts)
+}
+let slowPoints = slowReadings.map(TrayPoint.init)
+let recordedSlow = slowReadings.map { TrayPoint($0, cadence: 30) }
+let fastAgain = TrayPoint(sample(605, user: 12, system: 3, watts: 34), cadence: 5)
+let mixedCadence = PanelSample(recordedSlow + [fastAgain], nil, interval: 5)
+check(mixedCadence.powerTrend.segments.count == 1, "Changing cadence preserves the previous low-power trace")
+let minuteWindow = PanelSample(slowPoints, slowReadings.last, interval: 30, range: .minute)
+check(minuteWindow.span == "1m" && minuteWindow.powerTrend.peak == 24 &&
+      minuteWindow.powerTrend.segments.map(\.count) == [3] &&
+      minuteWindow.peaks.cpu?.cpu == 11 && minuteWindow.peaks.download == 1024 &&
+      minuteWindow.bars.compactMap(\.download).max() == 1024,
+      "One minute uses all three available readings including the exact cutoff")
+guard let rangeControl = descendants(of: panel.view).compactMap({ $0 as? NSSegmentedControl }).first(where: {
+    $0.accessibilityLabel() == "Panel history range"
+}), let rangeAction = rangeControl.action else { fatalError("Missing menu bar range control") }
+check(rangeControl.selectedSegment == TrayRange.tenMinutes.rawValue, "Start with ten minutes of history")
+var selectedRange: TrayRange?
+panel.onRange = { [weak panel] range in
+    selectedRange = range
+    panel?.refresh(slowPoints, sample: slowReadings.last, interval: 30)
+}
+for (range, peak) in [(TrayRange.minute, "24.0 W"), (.fiveMinutes, "99.0 W"), (.tenMinutes, "180.0 W")] {
+    rangeControl.selectedSegment = range.rawValue
+    check(rangeControl.sendAction(rangeAction, to: rangeControl.target) && selectedRange == range, "Apply panel range")
+    let accessible = powerButton.accessibilityValue() as? String ?? ""
+    check(accessible.contains("Highest recorded reading " + peak) && accessible.contains(range.title) &&
+          accessible.hasPrefix("System power 24.0 W"), "Update peaks and duration while preserving the live reading")
+}
+panel.onRange = nil
+let cpuDescription = controls.first { $0.accessibilityLabel() == "CPU history" }?.accessibilityValue() as? String
+let networkDescription = controls.first { $0.accessibilityLabel() == "Network history" }?.accessibilityValue() as? String
+check(cpuDescription?.contains("Peak CPU 85.0%") == true &&
+      networkDescription?.contains("Peak download " + TrayFormat.rate(40_000)) == true &&
+      networkDescription?.contains("Peak upload " + TrayFormat.rate(512)) == true,
+      "The full window restores CPU and independent directional peaks")
+
 // The short-screen popover scrolls all modules independently of its fixed actions.
 var manyVolumes = laptop
 manyVolumes.detail?.volumes = (0..<8).map {
@@ -220,6 +333,8 @@ check((sensorsAction.accessibilityValue() as? String)?.contains("Thermal state F
 for height: CGFloat in [365, 575, 765] {
     panel.view.setFrameSize(.init(width: panel.preferredContentSize.width, height: height))
     panel.view.layoutSubtreeIfNeeded()
+    check(panel.view.bounds.contains(rangeControl.frame) && !rangeControl.frame.intersects(moduleScroll.frame),
+          "Time range remains visible while scrolling")
     let actions = [dashboardAction.frame, optionsAction.frame]
     check(!actions[0].intersects(actions[1]) && actions.allSatisfy {
         panel.view.bounds.contains($0) && !$0.intersects(moduleScroll.frame)

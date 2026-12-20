@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 enum PanelInk {
     static func rgb(_ hex: UInt32) -> NSColor {
@@ -57,7 +58,17 @@ enum PanelInk {
         wordmark.addAttribute(.foregroundColor, value: digit, range: NSRange(location: 1, length: 1))
         return wordmark
     }
-    static let brandMark = Bundle.main.url(forResource:"F1NCHMark",withExtension:"png").flatMap { NSImage(contentsOf:$0) }
+    // The largest on-screen mark is 52 pt. Keep a Retina-size thumbnail
+    // instead of pinning the decoded 1254 px icon master for the session.
+    static let brandMark: NSImage? = {
+        guard let url = Bundle.main.url(forResource:"F1NCHMark",withExtension:"png"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+                                       kCGImageSourceThumbnailMaxPixelSize:128,
+                                       kCGImageSourceShouldCacheImmediately:true]
+        guard let mark = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return NSImage(cgImage:mark, size:.init(width:64,height:64))
+    }()
     static func drawBrand(in box: NSRect) {
         if let brandMark {
             brandMark.draw(in:box,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)

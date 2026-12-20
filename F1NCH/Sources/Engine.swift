@@ -2,17 +2,19 @@ import Foundation
 import os.log
 
 final class MonitorEngine {
-    private let queue = DispatchQueue(label: "F1NCH.sampling", qos: .utility)
+    private let queue = DispatchQueue(label: "F1NCH.sampling", qos: .utility, autoreleaseFrequency: .workItem)
     private let history: History
     private var sampler = Sampler()
     private var timer: DispatchSourceTimer?
     private var timerGeneration = 0
     private var previousTick: Date?
-    private var lastSave: Date?
-    private var needsHistory = false
+    private var chartDuration: TimeInterval = 0
+    private var needsSensors = false
     private var needsProcesses = false
     private var storageIssue: String?
+    private var retryAfter: TimeInterval = 0
     var onSample: ((SystemSample, [SystemSample], String?) -> Void)?
+    var onSensorPreview: (([HardwareSensorReading]) -> Void)?
     var onProcessPreview: ((ProcessSnapshot) -> Void)?
 
     init(file: URL? = nil) {
@@ -20,8 +22,14 @@ final class MonitorEngine {
         history = History(file: file ?? root.appendingPathComponent("Studio Gauge/history.sqlite3"))
     }
 
+    static let intervals = [5, 10, 30]
+    static func validatedInterval(_ seconds: Double) -> Double {
+        intervals.contains(where: { Double($0) == seconds }) ? seconds : 10
+    }
+
     func start(interval requested: Double) {
-        let interval = requested == 5 ? 5.0 : 10.0
+        let interval = Self.validatedInterval(requested)
+        let tolerance: DispatchTimeInterval = interval == 30 ? .seconds(1) : .milliseconds(250)
         queue.async { [self] in
             timer?.cancel()
             timerGeneration += 1
@@ -31,9 +39,9 @@ final class MonitorEngine {
                 guard let self, self.timerGeneration == generation else { return }
                 self.tick(interval: interval)
                 // One deadline after each sample avoids bursts after a blocked queue or wake.
-                self.timer?.schedule(deadline: .now() + interval, leeway: .milliseconds(250))
+                self.timer?.schedule(deadline: .now() + interval, leeway: tolerance)
             }
-            source.schedule(deadline: previousTick == nil ? .now() : .now() + interval, leeway: .milliseconds(250))
+            source.schedule(deadline: previousTick == nil ? .now() : .now() + interval, leeway: tolerance)
             timer = source
             source.resume()
         }
@@ -45,30 +53,44 @@ final class MonitorEngine {
             sampler = Sampler()
         }
         previousTick = now
-        let sample = sampler.sample(includeProcesses: needsProcesses, allProcesses: needsProcesses)
+        let sample = sampler.sample(includeProcesses: needsProcesses, allProcesses: needsProcesses,
+                                    includeSensorInventory: needsSensors)
         history.append(sample)
-        if lastSave.map({ now.timeIntervalSince($0) >= 60 || now < $0 }) ?? true {
-            save()
-            lastSave = now
-        }
-        let values = needsHistory ? history.values(at: sample.timestamp) : []
+        // A completed minute is written once, on its first following tick.
+        // A normal quit still flushes a partial minute.
+        save(completedOnly: true)
+        let values = chartDuration > 0 ? history.values(at: sample.timestamp, duration: chartDuration) : []
         let issue = storageIssue ?? history.loadWarning
         DispatchQueue.main.async { self.onSample?(sample, values, issue) }
     }
 
-    private func save() {
+    private func save(completedOnly: Bool = false) {
+        // A busy or read-only database must not delay every sample. Quit
+        // always gets an independent final attempt, even during backoff.
+        if completedOnly && ProcessInfo.processInfo.systemUptime < retryAfter { return }
         do {
-            try history.save()
+            try history.save(completedOnly: completedOnly)
+            retryAfter = 0
             storageIssue = nil
         } catch {
+            retryAfter = ProcessInfo.processInfo.systemUptime + 60
             storageIssue = "History could not be saved: " + error.localizedDescription
             os_log("Saving history failed: %{public}@", log: .default, type: .error, error.localizedDescription)
         }
     }
 
-    func setDemand(history: Bool, processes: Bool) {
+    func setDemand(history: Bool, processes: Bool, sensors: Bool = false, duration: TimeInterval = 86400) {
         queue.async {
-            self.needsHistory = history
+            let nextRange = history ? duration : 0
+            if self.chartDuration > nextRange { self.history.releaseChartCache() }
+            self.chartDuration = nextRange
+            if self.needsSensors != sensors {
+                self.needsSensors = sensors
+                if sensors {
+                    let readings = self.sampler.sensorInventory()
+                    DispatchQueue.main.async { self.onSensorPreview?(readings) }
+                } else { self.sampler.releaseSensorInventory() }
+            }
             guard self.needsProcesses != processes else { return }
             self.needsProcesses = processes
             if processes {
@@ -100,6 +122,7 @@ final class MonitorEngine {
     func export(to url: URL, completion: @escaping (Error?) -> Void) {
         queue.async {
             let points = self.history.values(at: Date())
+            if self.chartDuration < 86400 { self.history.releaseChartCache() }
             let dates = ISO8601DateFormatter()
             dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             var lines = ["time_utc,resolution,cpu_percent,gpu_percent,memory_used_bytes,memory_total_bytes,swap_used_bytes,disk_read_bytes_per_second,disk_write_bytes_per_second,network_in_bytes_per_second,network_out_bytes_per_second,cpu_user_percent,cpu_system_percent,wired_bytes,compressed_bytes,cpu_temp_c,gpu_temp_c,system_power_w,battery_percent,load_1m,load_5m,load_15m"]

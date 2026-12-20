@@ -42,7 +42,7 @@ private enum TrayPalette {
     }
 }
 
-struct DiskLine {
+struct DiskLine: Equatable {
     let name: String
     let free: UInt64
     let total: UInt64
@@ -52,18 +52,46 @@ struct DiskLine {
 }
 
 struct PanelBar {
-    var cpu: TrayPoint?
+    // Retain only the three CPU fields the stack draws, keeping the pair from
+    // a single observation when several samples share the same bar.
+    struct Processor {
+        let cpu: Double
+        let cpuUser: Double?
+        let cpuSystem: Double?
+    }
+    var cpu: Processor?
     var upload: Double?
     var download: Double?
 
     mutating func include(_ point: TrayPoint) {
-        func busy(_ p: TrayPoint) -> Double? {
-            if let u = p.cpuUser, let s = p.cpuSystem { return u + s }
-            return p.cpu
+        let total: Double?
+        if let user = point.cpuUser, let system = point.cpuSystem { total = user + system }
+        else { total = point.cpu }
+        if let total, total.isFinite, total >= 0, total >= (cpu?.cpu ?? 0) {
+            cpu = Processor(cpu: total, cpuUser: point.cpuUser, cpuSystem: point.cpuSystem)
         }
-        if let v = busy(point), v.isFinite, v >= (cpu.flatMap(busy) ?? -1) { cpu = point }
         if let v = point.send, v.isFinite, v >= 0 { upload = max(upload ?? 0, v) }
         if let v = point.receive, v.isFinite, v >= 0 { download = max(download ?? 0, v) }
+    }
+}
+
+enum TrayRange: Int, CaseIterable {
+    case minute, fiveMinutes, tenMinutes
+    var minutes: Int {
+        switch self {
+        case .minute: return 1
+        case .fiveMinutes: return 5
+        case .tenMinutes: return 10
+        }
+    }
+    var title: String { "\(minutes)m" }
+
+    // Slice existing history by timestamp. Switching ranges must never start a
+    // sample, read the database, or assume that the cadence stayed constant.
+    func window(in points: [TrayPoint]) -> ArraySlice<TrayPoint> {
+        guard let end = points.last?.date else { return points[...] }
+        let cutoff = end.addingTimeInterval(-TimeInterval(minutes * 60))
+        return points.drop(while: { $0.date < cutoff })
     }
 }
 
@@ -73,7 +101,7 @@ struct PanelPowerTrend {
     let segments: [[NSPoint]]
     let peak: Double?
 
-    init(_ points: [TrayPoint], interval: TimeInterval) {
+    init(_ points: ArraySlice<TrayPoint>, interval: TimeInterval) {
         var segments: [[NSPoint]] = []
         var run: [NSPoint] = []
         var peak: Double?
@@ -98,16 +126,20 @@ struct PanelPowerTrend {
     }
 }
 
-struct PanelSample {
+// All six buttons share one immutable snapshot while the panel is open.
+final class PanelSample {
+    static let empty = PanelSample([], nil, interval: 10)
     let sample: SystemSample?
     let point: TrayPoint?
     let bars: [PanelBar]
+    let peaks: PanelBar
     let span: String
     let disks: [DiskLine]
     let powerTrend: PanelPowerTrend
     let interval: TimeInterval
 
-    init(_ points: [TrayPoint], _ sample: SystemSample?, interval: TimeInterval) {
+    init(_ history: [TrayPoint], _ sample: SystemSample?, interval: TimeInterval, range: TrayRange = .tenMinutes) {
+        let points = range.window(in: history)
         self.sample = sample
         self.interval = interval
         self.powerTrend = PanelPowerTrend(points, interval: interval)
@@ -117,7 +149,8 @@ struct PanelSample {
         } else {
             span = sample != nil ? "Now" : (points.isEmpty ? "" : "Saved")
         }
-        bars = Self.columns(points, interval:interval)
+        bars = Self.columns(points, interval: interval)
+        peaks = points.reduce(into: PanelBar()) { $0.include($1) }
         if let volumes = sample?.detail?.volumes, !volumes.isEmpty {
             disks = volumes.map { DiskLine(name:$0.name, free:$0.availableBytes, total:$0.totalBytes) }
         } else if let free = sample?.detail?.volumeFreeBytes, let total = sample?.detail?.volumeTotalBytes {
@@ -127,22 +160,22 @@ struct PanelSample {
 
     // One CPU observation supplies both stacked components. Independent network
     // directions retain their maxima, so short bursts survive narrow display bins.
-    private static func columns(_ points: [TrayPoint], interval: TimeInterval) -> [PanelBar] {
+    private static func columns(_ points: ArraySlice<TrayPoint>, interval: TimeInterval) -> [PanelBar] {
+        guard let first = points.first, let last = points.last else { return [] }
         let n = 68
         var output = [PanelBar](repeating:PanelBar(),count:n)
-        guard let first = points.first, let last = points.last else { return output }
         let span = last.date.timeIntervalSince(first.date)
         guard span > 0 else { output[n-1].include(last); return output }
-        var next = 0
+        var next = points.startIndex
         for i in 0..<n {
             let left = first.date.addingTimeInterval(span*Double(i)/Double(n))
             let right = first.date.addingTimeInterval(span*Double(i+1)/Double(n))
             let from = next
-            while next < points.count && points[next].date <= right {
+            while next < points.endIndex && points[next].date <= right {
                 output[i].include(points[next])
                 next += 1
             }
-            if next == from, next > 0, next < points.count {
+            if next == from, next > points.startIndex, next < points.endIndex {
                 let previous = points[next-1]
                 guard previous.isContiguous(with:points[next],interval:interval) else { continue }
                 let mid = left.addingTimeInterval(right.timeIntervalSince(left)/2)
@@ -187,7 +220,7 @@ private enum ModuleKind: CaseIterable {
 
 private final class ModuleButton: NSButton {
     let module: ModuleKind
-    private var reading = PanelSample([],nil,interval:10)
+    private var reading = PanelSample.empty
     private var pointerArea: NSTrackingArea?
     private var pointerInside = false { didSet { needsDisplay = true } }
 
@@ -225,13 +258,32 @@ private final class ModuleButton: NSButton {
         return accepted
     }
     func put(_ value: PanelSample) {
+        let previous = reading
         reading = value
         let d = value.sample?.detail
+        // Static cards often receive exactly the same data for several ticks.
+        // Avoid rebuilding their accessibility text, tracking and backing layers.
+        if previous !== PanelSample.empty {
+            let old = previous.sample?.detail
+            switch module {
+            case .storage where previous.disks == value.disks: return
+            case .memory where previous.pressure == value.pressure
+                && previous.sample?.memoryUsedBytes == value.sample?.memoryUsedBytes
+                && previous.sample?.memoryTotalBytes == value.sample?.memoryTotalBytes: return
+            case .sensors where old?.thermalState == d?.thermalState
+                && old?.cpuTemperatureCelsius == d?.cpuTemperatureCelsius
+                && old?.gpuTemperatureCelsius == d?.gpuTemperatureCelsius
+                && (old?.fans ?? []).elementsEqual(d?.fans ?? [], by: { $0.index == $1.index && $0.rpm == $1.rpm }): return
+            default: break
+            }
+        }
         var label = "", detail = ""
         switch module {
         case .cpu:
             label = "CPU history"
-            detail = "User \(TrayFormat.percent(d?.cpuUserPercent)), system \(TrayFormat.percent(d?.cpuSystemPercent)). Total \(TrayFormat.percent(value.point?.cpu)). Each column shows its peak CPU observation. Gray bars show total-only history."
+            detail = "User \(TrayFormat.percent(d?.cpuUserPercent)), system \(TrayFormat.percent(d?.cpuSystemPercent)). Total \(TrayFormat.percent(value.point?.cpu))."
+            if let peak = value.peaks.cpu { detail += " Peak CPU " + TrayFormat.percent(peak.cpu, precise: true) + "." }
+            detail += " Gray bars show total-only history."
         case .memory:
             label = "Memory"
             detail = "Pressure " + (value.pressure ?? "unavailable") + ". "
@@ -246,7 +298,10 @@ private final class ModuleButton: NSButton {
             detail = value.disks.isEmpty ? "Volumes unavailable." : value.disks.map { "\($0.name), \(PanelValue.bytes($0.free)) available, \(TrayFormat.percent($0.used)) used." }.joined(separator:" ")
         case .network:
             label = "Network history"
-            detail = "Upload \(TrayFormat.rate(value.point?.send)), download \(TrayFormat.rate(value.point?.receive)). Both directions share a scale and show their own peak per column."
+            detail = "Download \(TrayFormat.rate(value.point?.receive)), upload \(TrayFormat.rate(value.point?.send))."
+            if let peak = value.peaks.download { detail += " Peak download " + TrayFormat.rate(peak) + "." }
+            if let peak = value.peaks.upload { detail += " Peak upload " + TrayFormat.rate(peak) + "." }
+            detail += " Both directions share a scale."
         case .sensors:
             label = "Thermal sensors"
             detail = "Thermal state " + (d?.thermalState ?? "unavailable") + ". CPU \(PanelValue.units(d?.cpuTemperatureCelsius," °C",1)), GPU \(PanelValue.units(d?.gpuTemperatureCelsius," °C",1)). " +
@@ -262,9 +317,16 @@ private final class ModuleButton: NSButton {
             parts.append("Internal system estimate sampled every " + TrayFormat.duration(value.interval))
             detail = parts.joined(separator: ". ") + "."
         }
-        setAccessibilityLabel(label)
+        if [.cpu, .network, .power].contains(module), !value.span.isEmpty {
+            detail += " History · " + value.span + "."
+        }
+        if previous === PanelSample.empty {
+            setAccessibilityLabel(label)
+            setAccessibilityHelp("Open " + module.section.title.lowercased())
+        }
+        needsDisplay = true
+        guard (accessibilityValue() as? String) != detail || module == .memory else { return }
         setAccessibilityValue(detail)
-        setAccessibilityHelp("Open " + module.section.title.lowercased())
         if module == .memory, let ram = value.sample?.memoryBreakdown {
             let f = IntegerFormatStyle<UInt64>.number.locale(Locale(identifier:"en_US"))
             let exact = ram.used.formatted(f) + " bytes used of " + ram.total.formatted(f)
@@ -273,7 +335,6 @@ private final class ModuleButton: NSButton {
         } else {
             toolTip = detail + " Open " + module.section.title.lowercased() + "."
         }
-        needsDisplay = true
     }
     private var plot: Bool { module == .cpu || module == .network }
     private var ink: NSColor { plot ? PanelInk.white : PanelInk.ink }
@@ -304,14 +365,16 @@ private final class ModuleButton: NSButton {
 
     private func header(_ title: String, symbol: String, trailing: String = "", tone: NSColor? = nil) {
         TrayPalette.symbol(symbol, at: .init(x: 21, y: 18), color: accent)
-        TrayPalette.text(title, .init(x: 35, y: 9, width: 118, height: 19), size: 13.5, color: ink, weight: .semibold)
-        TrayPalette.text(trailing, .init(x: 155, y: 10, width: bounds.width - 185, height: 18),
+        let split: CGFloat = plot ? 114 : 155
+        TrayPalette.text(title, .init(x: 35, y: 9, width: split - 38, height: 19), size: 13.5, color: ink, weight: .semibold)
+        TrayPalette.text(trailing, .init(x: split, y: 10, width: bounds.width - split - 30, height: 18),
                          size: 12, color: tone ?? secondary, weight: .medium, align: .right, numeric: true)
         TrayPalette.symbol("chevron.right", at: .init(x: bounds.maxX - 17, y: 18),
                            color: pointerInside ? accent : secondary, size: 10)
     }
 
     private func bars(in area: NSRect, body: (PanelBar, CGFloat, CGFloat) -> Void) {
+        guard !reading.bars.isEmpty else { return }
         let width = area.width / CGFloat(reading.bars.count)
         for (i, point) in reading.bars.enumerated() {
             body(point, area.minX + CGFloat(i) * width, max(1, width - 1.1))
@@ -320,7 +383,8 @@ private final class ModuleButton: NSButton {
 
     private func drawCPU() {
         let detail = reading.sample?.detail
-        header("CPU", symbol: TrayMetric.cpu.symbol, trailing: reading.span)
+        let peak = reading.peaks.cpu.map { "Peak " + TrayFormat.percent($0.cpu, precise: true) + "  ·  " } ?? ""
+        header("CPU", symbol: TrayMetric.cpu.symbol, trailing: peak + reading.span)
         let y = bounds.maxY - 24
         let area = NSRect(x: 104, y: 33, width: bounds.width - 118, height: y - 40)
         TrayPalette.text(TrayFormat.percent(reading.point?.cpu, precise: true),
@@ -338,8 +402,8 @@ private final class ModuleButton: NSButton {
                 let sH = min(area.height - uH, max(0, s) * area.height / 100)
                 user.appendRect(.init(x: x, y: area.maxY - uH, width: width, height: uH))
                 system.appendRect(.init(x: x, y: area.maxY - uH - sH, width: width, height: sH))
-            } else if let v = point.cpu {
-                let h = min(100, max(0, v)) * area.height / 100
+            } else {
+                let h = min(100, point.cpu) * area.height / 100
                 total.appendRect(.init(x: x, y: area.maxY - h, width: width, height: h))
             }
         }
@@ -405,7 +469,11 @@ private final class ModuleButton: NSButton {
     }
 
     private func drawNetwork() {
-        header("Network", symbol: TrayMetric.network.symbol, trailing: reading.span)
+        let downPeak = reading.peaks.download, upPeak = reading.peaks.upload
+        let downloadLeads = (downPeak ?? -1) >= (upPeak ?? -1)
+        let leader = downloadLeads ? downPeak : upPeak
+        let peakText = leader.map { "Peak " + (downloadLeads ? "↓ " : "↑ ") + TrayFormat.rate($0) + "  ·  " } ?? ""
+        header("Network", symbol: TrayMetric.network.symbol, trailing: peakText + reading.span)
         let entries = [("↓ Download", reading.point?.receive, PanelInk.cyan),
                        ("↑ Upload", reading.point?.send, PanelInk.amber)]
         for (i, entry) in entries.enumerated() {
@@ -416,7 +484,7 @@ private final class ModuleButton: NSButton {
                              size: 17, color: ink, weight: .semibold, numeric: true)
         }
         let area = NSRect(x: 14, y: 72, width: contentWidth, height: bounds.height - 82)
-        let peak = max(1, reading.bars.reduce(0.0) { max($0, $1.download ?? 0, $1.upload ?? 0) })
+        let peak = max(1, leader ?? 0)
         let up = NSBezierPath(), down = NSBezierPath()
         bars(in: area) { point, x, width in
             if let v = point.upload, v > 0 {
@@ -550,7 +618,7 @@ private final class ModuleColumn: NSView {
         for v in modules { addSubview(v) }
     }
     required init?(coder:NSCoder) { fatalError() }
-    func place(_ reading: PanelSample, width: CGFloat, compact: Bool) -> CGFloat {
+    func place(_ reading: PanelSample, width: CGFloat? = nil, compact: Bool) -> CGFloat {
         var y: CGFloat = 2
         let gap: CGFloat = compact ? 6 : 8
         for button in modules {
@@ -563,7 +631,7 @@ private final class ModuleColumn: NSView {
             case .sensors: h = 79
             case .power: h = reading.batteryStatus == nil ? 85 : 105
             }
-            button.frame = .init(x:10,y:y,width:width-20,height:h)
+            if let width { button.frame = .init(x:10,y:y,width:width-20,height:h) }
             y += h+gap
         }
         return y+2
@@ -578,8 +646,9 @@ private final class TrayShell: NSView {
     let options = NSButton(title: "Options", target: nil, action: nil)
     private let heading = NSTextField(labelWithString: "F1NCH")
     let stamp = NSTextField(labelWithString: "Awaiting sample")
-    var data = PanelSample([],nil,interval:10)
-    static let headerHeight: CGFloat = 50
+    let range = PanelSelector(TrayRange.allCases.map(\.title), label: "Panel history range")
+    var data = PanelSample.empty
+    static let headerHeight: CGFloat = 56
     static let footerHeight: CGFloat = 48
 
     init() {
@@ -597,9 +666,15 @@ private final class TrayShell: NSView {
         heading.attributedStringValue = PanelInk.wordmark(size: 18, text: PanelInk.ink, digit: PanelInk.warm)
         addSubview(heading)
         stamp.textColor = PanelInk.muted
-        stamp.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        stamp.alignment = .right
+        stamp.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        stamp.setAccessibilityLabel("Latest sample")
         addSubview(stamp)
+        range.toolTip = "Show recent CPU, network and power readings. The sampling interval stays the same."
+        for choice in TrayRange.allCases {
+            let duration = choice.minutes == 1 ? "minute" : "\(choice.minutes) minutes"
+            range.setToolTip("Show the last " + duration, forSegment: choice.rawValue)
+        }
+        addSubview(range)
         for (button, symbol) in [(dashboard, "rectangle.3.group"), (options, "slider.horizontal.3")] {
             button.bezelStyle = .rounded
             button.font = .systemFont(ofSize: 12, weight: .medium)
@@ -613,15 +688,16 @@ private final class TrayShell: NSView {
         options.setAccessibilityLabel("Open Options")
     }
     required init?(coder:NSCoder) { fatalError() }
-    func naturalHeight(width: CGFloat, compact: Bool) -> CGFloat {
-        column.place(data,width:width,compact:compact) + Self.headerHeight + Self.footerHeight
+    func naturalHeight(compact: Bool) -> CGFloat {
+        column.place(data,compact:compact) + Self.headerHeight + Self.footerHeight
     }
     override func layout() {
         super.layout()
         let header = Self.headerHeight
         let footerY = bounds.height - Self.footerHeight
-        heading.frame = NSRect(x: 50, y: 14, width: 106, height: 25)
-        stamp.frame = NSRect(x: 161, y: 18, width: bounds.width - 177, height: 18)
+        heading.frame = NSRect(x: 54, y: 8, width: 122, height: 24)
+        stamp.frame = NSRect(x: 54, y: 31, width: 136, height: 17)
+        range.frame = NSRect(x: 193, y: 14, width: bounds.width - 205, height: 28)
         scroller.frame = NSRect(x: 0, y: header, width: bounds.width, height: max(1, footerY - header))
         let width = scroller.contentSize.width
         let height = column.place(data, width: width, compact: bounds.height < 680)
@@ -633,7 +709,7 @@ private final class TrayShell: NSView {
         super.draw(dirtyRect)
         PanelInk.page.setFill()
         dirtyRect.fill()
-        let plate = NSRect(x: 12, y: 10, width: 31, height: 31)
+        let plate = NSRect(x: 12, y: 11, width: 35, height: 35)
         PanelInk.railBackground.setFill()
         NSBezierPath(roundedRect: plate, xRadius: 8, yRadius: 8).fill()
         PanelInk.drawBrand(in: plate)
@@ -655,7 +731,10 @@ final class TrayPanel: NSViewController {
     var onDashboard: (() -> Void)?
     var onOptions: ((NSButton)->Void)?
     var onSection: ((DashboardSection)->Void)?
+    var range = TrayRange.tenMinutes
+    var onRange: ((TrayRange) -> Void)?
     private let shell = TrayShell()
+    private var lastLimit: NSSize?
     override func loadView() {
         view = shell
         let size = Self.panelSize
@@ -664,7 +743,10 @@ final class TrayPanel: NSViewController {
         shell.dashboard.target = self; shell.dashboard.action = #selector(dashboardAction)
         shell.options.target = self; shell.options.action = #selector(optionsAction(_:))
         for b in shell.column.modules { b.target = self; b.action = #selector(openModule(_:)) }
-        let order = shell.column.modules as [NSView] + [shell.dashboard,shell.options]
+        shell.range.selectedSegment = range.rawValue
+        shell.range.target = self
+        shell.range.action = #selector(rangeChanged(_:))
+        let order = [shell.range] + (shell.column.modules as [NSView]) + [shell.dashboard, shell.options]
         for (i,element) in order.enumerated() { element.nextKeyView = order[(i+1)%order.count] }
     }
     override func viewDidAppear() {
@@ -674,6 +756,11 @@ final class TrayPanel: NSViewController {
             shell.scroller.flashScrollers()
         }
     }
+    @objc private func rangeChanged(_ sender: NSSegmentedControl) {
+        guard let next = TrayRange(rawValue: sender.selectedSegment), next != range else { return }
+        range = next
+        onRange?(next)
+    }
     @objc private func dashboardAction() { onDashboard?() }
     @objc private func optionsAction(_ b:NSButton) { onOptions?(b) }
     @objc private func openModule(_ b:ModuleButton) {
@@ -681,14 +768,19 @@ final class TrayPanel: NSViewController {
     }
     func refresh(_ points: [TrayPoint], sample: SystemSample?, interval: Double) {
         _ = view
-        let state = PanelSample(points,sample,interval:interval)
+        let state = PanelSample(points, sample, interval: interval, range: range)
+        let previous = shell.data
         shell.data = state
         for b in shell.column.modules { b.put(state) }
-        shell.stamp.stringValue = sample.map { TrayFormat.clock.string(from:$0.timestamp) + "  ·  Every " + TrayFormat.duration(interval) } ?? "Awaiting sample"
-        shell.stamp.setAccessibilityLabel("Latest sample")
-        shell.stamp.toolTip = "Sampling every " + TrayFormat.duration(interval) + "."
+        if previous === PanelSample.empty || previous.interval != interval || previous.sample?.timestamp != sample?.timestamp {
+            shell.stamp.stringValue = sample.map { TrayFormat.clock.string(from:$0.timestamp) + "  ·  Every " + TrayFormat.duration(interval) } ?? "Awaiting sample"
+            shell.stamp.toolTip = "Sampling every " + TrayFormat.duration(interval) + "."
+        }
         let limit = shell.window?.isVisible == true ? Self.size(on:shell.window?.screen) : Self.panelSize
-        let natural = shell.naturalHeight(width:limit.width,compact:limit.height<680)
+        guard lastLimit != limit || previous.disks.count != state.disks.count ||
+              (previous.batteryStatus == nil) != (state.batteryStatus == nil) else { return }
+        lastLimit = limit
+        let natural = shell.naturalHeight(compact: limit.height < 680)
         let size = NSSize(width:limit.width,height:min(limit.height,natural))
         if preferredContentSize != size { preferredContentSize = size }
         shell.needsLayout = true

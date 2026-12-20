@@ -106,7 +106,13 @@ struct ScopeTimeline {
         self.interval = interval
         self.range = range
         let since = end.addingTimeInterval(-range)
-        let visible = points.filter { $0.timestamp >= since && $0.timestamp <= end }
+        // Engine snapshots are time ordered and usually already in range.
+        let visible: [SystemSample]
+        if let first = points.first, let last = points.last, first.timestamp >= since, last.timestamp <= end {
+            visible = points
+        } else {
+            visible = points.filter { $0.timestamp >= since && $0.timestamp <= end }
+        }
         self.points = visible
         self.end = end
         let start = max(since, min(visible.first?.timestamp ?? end, end.addingTimeInterval(-max(10, interval * 3))))
@@ -119,9 +125,9 @@ struct ScopeTimeline {
             var delta: TimeInterval?
             for j in [i - 1, i + 1] where visible.indices.contains(j) && !visible[j].isMinuteAverage {
                 let d = abs(visible[j].timestamp.timeIntervalSince(visible[i].timestamp))
-                if d > 0, d < 13 { delta = min(delta ?? d, d) }
+                if d > 0 && (d < 13 || (29...32).contains(d)) { delta = min(delta ?? d, d) }
             }
-            gaps.append(max(2.5, min(26, 2.5 * (delta ?? interval))))
+            gaps.append(max(2.5, min(45, 2.5 * (delta ?? interval))))
         }
         tolerance = gaps
         join = visible.indices.map { i in
@@ -148,6 +154,7 @@ private struct ScopeTrace {
     let metric: ScopeMetric
     let values: [Double?]
     let peak: Double?
+    let peakIndex: Int?
     let path = NSBezierPath()
     let dots = NSBezierPath()
     let area = NSBezierPath()
@@ -167,8 +174,26 @@ final class ScopePanel: PanelView {
         // A point in a sampling gap has a time but no measurement.
         let index: Int?
     }
+    var onInspection: ((Date?, Bool) -> Void)?
+    var peaks: [HistoryPeak] {
+        guard let time = timeline else { return [] }
+        return traces.compactMap { trace in
+            guard let peak = trace.peak, let index = trace.peakIndex else { return nil }
+            let sample = time.points[index]
+            return HistoryPeak(metric: trace.metric, value: kind.format(peak), date: sample.timestamp,
+                               fraction: time.fraction[index], minute: sample.isMinuteAverage)
+        }
+    }
     private var hoverX: CGFloat?
     private var pinnedDate: Date?
+    private var focusedMetric: ScopeMetric?
+    private var draggingCursor = false
+    private var legendWidth: CGFloat {
+        min(kind == .network || kind == .disk ? 187 : 160, (bounds.width - 28)/CGFloat(kind.traces.count))
+    }
+    private func legendFrame(_ index: Int) -> NSRect {
+        .init(x:14+CGFloat(index)*legendWidth, y:33, width:legendWidth-5, height:21)
+    }
     private var tracking: NSTrackingArea?
 
     init(_ kind: ScopeKind) {
@@ -179,7 +204,14 @@ final class ScopePanel: PanelView {
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
         setAccessibilityLabel(kind.title + " history")
-        setAccessibilityHelp("Click or drag to pin a sample. Arrow keys step through history. Home and End jump to the first and last samples. Escape clears the selection.")
+        setAccessibilityHelp("Click a legend or press a number to isolate a line. Click or drag to pin a sample. Arrow keys step through history. Home and End jump to the first and last samples. Escape clears the selection.")
+        if kind.traces.count > 1 {
+            setAccessibilityCustomActions(kind.traces.map { metric in
+                NSAccessibilityCustomAction(name: "Toggle focus on " + metric.name) { [weak self] in
+                    self?.toggleFocus(metric) ?? false
+                }
+            })
+        }
         focusRingType = .exterior
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -192,30 +224,60 @@ final class ScopePanel: PanelView {
         let left: CGFloat = kind.isPercent ? 48 : 82
         return NSRect(x: left, y: 63, width: max(1, bounds.width - left - 20), height: max(1, bounds.height - 91))
     }
+    func discardHistory() {
+        guard timeline != nil else { return }
+        timeline = nil
+        traces.removeAll()
+        pinnedDate = nil
+        hoverX = nil
+        pathSize = .zero
+        setAccessibilityValue(nil)
+        needsDisplay = true
+    }
     func update(_ full: ScopeTimeline) {
         let metrics = kind.traces
-        // Older installations have no persisted detail sensors. Show the available
-        // history for this instrument instead of compressing it against the far edge.
-        let first = full.points.firstIndex { s in metrics.contains(where: { $0.value(s) != nil }) } ?? 0
-        let time = first > 0
-            ? ScopeTimeline(points: Array(full.points[first...]), end: full.end, range: full.range, interval: full.interval)
-            : full
+        // All charts share one time scale, including spans with missing data.
+        let time = full
         timeline = time
         if let date = pinnedDate, date < time.start || date > time.end { pinnedDate = nil }
         let previousAvailability = hasData
         traces = metrics.map { metric in
-            let values = time.points.map { p -> Double? in
+            var high = -Double.infinity
+            var index: Int?
+            let values = time.points.enumerated().map { i, p -> Double? in
                 guard let v = metric.value(p), v.isFinite else { return nil }
+                if v >= high { high = v; index = i }
                 return v
             }
-            return ScopeTrace(metric: metric, values: values, peak: values.lazy.compactMap { $0 }.max())
+            return ScopeTrace(metric: metric, values: values, peak: index.map { _ in high }, peakIndex: index)
         }
         if previousAvailability != hasData { window?.invalidateCursorRects(for: self) }
         if !hasData { pinnedDate = nil; hoverX = nil }
-        ceiling = kind.maximum(traces.compactMap(\.peak).max() ?? 0, sample: time.points.last)
+        if !traces.contains(where: { $0.metric == focusedMetric && $0.peak != nil }) { focusedMetric = nil }
+        updateScale()
         updateAccessibility()
         pathSize = .zero
         needsDisplay = true
+    }
+    private func updateScale() {
+        let high = traces.lazy.filter { self.focusedMetric == nil || self.focusedMetric == $0.metric }
+            .compactMap(\.peak).max() ?? 0
+        ceiling = kind.maximum(high, sample: timeline?.points.last)
+        pathSize = .zero
+    }
+    @discardableResult
+    private func toggleFocus(_ metric: ScopeMetric) -> Bool {
+        guard traces.count > 1, traces.contains(where: { $0.metric == metric && $0.peak != nil }) else { return false }
+        window?.makeFirstResponder(self)
+        focusedMetric = focusedMetric == metric ? nil : metric
+        updateScale()
+        updateAccessibility()
+        NSAccessibility.post(element:self, notification:.valueChanged)
+        needsDisplay = true
+        return true
+    }
+    func reveal(_ metric: ScopeMetric) {
+        if let focus = focusedMetric, focus != metric { toggleFocus(focus) }
     }
     private var inspection: Inspection? {
         guard let time = timeline else { return nil }
@@ -234,6 +296,7 @@ final class ScopePanel: PanelView {
 
     private func updateAccessibility() {
         var parts = traces.map { "\($0.metric.name) current \(kind.format($0.values.last ?? nil)), peak \(kind.format($0.peak))" }
+        if let focusedMetric { parts.append("Focused on " + focusedMetric.name) }
         if pinnedDate != nil, let selected = inspection {
             let values = selected.index.map { i in
                 let kindOfSample = timeline?.points[i].isMinuteAverage == true ? "one-minute average, " : ""
@@ -246,11 +309,27 @@ final class ScopePanel: PanelView {
     private func ratio(for date: Date, in time: ScopeTimeline) -> CGFloat {
         date.timeIntervalSince(time.start) / max(1,time.end.timeIntervalSince(time.start))
     }
+    func follow(_ date: Date?, pinned: Bool) {
+        let previous = inspection, wasPinned = pinnedDate != nil
+        pinnedDate = pinned ? date : nil
+        hoverX = !pinned ? date.flatMap { date in
+            timeline.map { plot.minX + ratio(for:date, in:$0)*plot.width }
+        } : nil
+        if wasPinned || pinned { updateAccessibility() }
+        if previous != inspection || wasPinned != pinned { needsDisplay = true }
+    }
+    func pin(_ date: Date) {
+        window?.makeFirstResponder(self)
+        selectPoint(date)
+    }
     private func selectPoint(_ date: Date?) {
         let previous = inspection, wasPinned = pinnedDate != nil
         pinnedDate = date
         hoverX = nil
         guard wasPinned != (date != nil) || previous != inspection else { return }
+        // Snap once so other charts and arrow-key steps use the exact same sample.
+        pinnedDate = inspection?.timestamp
+        onInspection?(pinnedDate, pinnedDate != nil)
         updateAccessibility()
         NSAccessibility.post(element:self,notification:.valueChanged)
         needsDisplay = true
@@ -261,22 +340,38 @@ final class ScopePanel: PanelView {
     override func resetCursorRects() {
         super.resetCursorRects()
         if hasData { addCursorRect(plot,cursor:.crosshair) }
+        if traces.count > 1 {
+            for i in traces.indices where traces[i].peak != nil { addCursorRect(legendFrame(i), cursor:.pointingHand) }
+        }
     }
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from:nil)
+        draggingCursor = false
+        for i in traces.indices where legendFrame(i).contains(point) {
+            toggleFocus(traces[i].metric)
+            return
+        }
         guard hasData, plot.contains(point), let time = timeline, !time.points.isEmpty else { return }
         window?.makeFirstResponder(self)
+        draggingCursor = true
         let fraction = (point.x-plot.minX)/plot.width
         selectPoint(time.start.addingTimeInterval(fraction*time.end.timeIntervalSince(time.start)))
     }
     override func mouseDragged(with event: NSEvent) {
-        guard pinnedDate != nil, let time = timeline else { return }
+        guard draggingCursor, pinnedDate != nil, let time = timeline else { return }
         let x = convert(event.locationInWindow, from: nil).x
         let fraction = min(1, max(0, (x-plot.minX)/plot.width))
         selectPoint(time.start.addingTimeInterval(fraction*time.end.timeIntervalSince(time.start)))
     }
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { selectPoint(nil); return }
+        if event.keyCode == 53 {
+            if pinnedDate != nil { selectPoint(nil) }
+            else if let focusedMetric { toggleFocus(focusedMetric) }
+            return
+        }
+        if event.modifierFlags.intersection([.command,.control,.option]).isEmpty,
+           let key = event.charactersIgnoringModifiers.flatMap(Int.init), (1...3).contains(key),
+           traces.indices.contains(key-1), toggleFocus(traces[key-1].metric) { return }
         guard hasData, [115,119,123,124].contains(event.keyCode), let time = timeline, !time.points.isEmpty else {
             super.keyDown(with:event)
             return
@@ -292,7 +387,7 @@ final class ScopePanel: PanelView {
         pathSize = bounds.size
         guard let time = timeline else { return }
         let p = plot
-        for trace in traces {
+        for trace in traces where focusedMetric == nil || focusedMetric == trace.metric {
             trace.path.removeAllPoints()
             trace.dots.removeAllPoints()
             trace.area.removeAllPoints()
@@ -344,9 +439,17 @@ final class ScopePanel: PanelView {
         guard next != hoverX else { return }
         let previous = inspection
         hoverX = next
-        if previous != inspection { needsDisplay = true }
+        if previous != inspection {
+            needsDisplay = true
+            onInspection?(inspection?.timestamp, false)
+        }
     }
-    override func mouseExited(with event: NSEvent) { hoverX = nil; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) {
+        guard hoverX != nil else { return }
+        hoverX = nil
+        onInspection?(nil, false)
+        needsDisplay = true
+    }
     private func drawHeader(_ selected: Inspection?, differentiated: Bool) {
         let narrow = bounds.width < 520
         let hint: String
@@ -359,8 +462,10 @@ final class ScopePanel: PanelView {
             }
             if pinnedDate != nil { stamp += narrow ? " · Esc" : " · Esc to clear" }
             hint = stamp
+        } else if let focusedMetric {
+            hint = narrow ? "Solo · " + focusedMetric.name : "Solo · " + focusedMetric.name + "   /   Esc to reset"
         } else if hasData {
-            hint = narrow ? "Click to pin" : "Hover to inspect  ·  Click to pin"
+            hint = narrow ? "" : (traces.count > 1 ? "Click a label to isolate its trend" : "Hover to inspect  ·  Click to pin")
         } else { hint = "" }
         let right: CGFloat = narrow ? 124 : 216
         PanelInk.field(hint, in: .init(x: bounds.width-right-16, y: 13, width: right, height: 16),
@@ -368,16 +473,23 @@ final class ScopePanel: PanelView {
 
         // Keep the values outside of the plot. Moving the cursor never obscures a trace.
         let metrics = kind.traces
-        let cell = min(kind == .network || kind == .disk ? 184 : 160, (bounds.width - 32)/CGFloat(metrics.count))
+        let cell = legendWidth
         for (i, metric) in metrics.enumerated() {
-            let x = 16 + CGFloat(i) * cell
+            let frame = legendFrame(i)
+            let x = frame.minX + 7
+            let active = focusedMetric == nil || focusedMetric == metric
+            let color = active ? metric.color : PanelInk.axis
+            let chip = NSBezierPath(roundedRect:frame, xRadius:6, yRadius:6)
+            color.withAlphaComponent(focusedMetric == metric ? 0.16 : (active ? 0.065 : 0.03)).setFill()
+            chip.fill()
+            if focusedMetric == metric { color.setStroke(); chip.stroke() }
             let swatch = NSBezierPath()
             swatch.move(to: .init(x: x, y: 43))
             swatch.line(to: .init(x: x+11, y: 43))
             swatch.lineWidth = 2.5
             swatch.lineCapStyle = .round
             setPattern(swatch, index: i, differentiated: differentiated)
-            metric.color.setStroke()
+            color.setStroke()
             swatch.stroke()
 
             var reading: Double?
@@ -385,11 +497,17 @@ final class ScopePanel: PanelView {
                 if let selected { reading = selected.index.flatMap { traces[i].values[$0] } }
                 else { reading = traces[i].values.last ?? nil }
             }
-            let name = cell < 145 && metric == .compressed ? "Comp." : metric.name
+            let name: String
+            switch metric {
+            case .compressed where cell < 153: name = "Comp."
+            case .receive where cell < 175: name = "Down"
+            case .send where cell < 175: name = "Up"
+            default: name = metric.name
+            }
             let label = name + " " + kind.format(reading)
-            let font = PanelInk.fittedFont(label, width: cell-20, size: narrow ? 11.5 : 12, minimum: 10, mono: false,
+            let font = PanelInk.fittedFont(label, width: cell-35, size: narrow ? 11.5 : 12, minimum: 10, mono: false,
                                            weight: .semibold)
-            PanelInk.field(label, in: .init(x: x+16, y: 35, width: cell-19, height: 17), color: metric.color,
+            PanelInk.field(label, in: .init(x: x+16, y: 35, width: cell-34, height: 17), color: color,
                            size: font.pointSize, mono: false, weight: .semibold)
         }
     }
@@ -438,15 +556,15 @@ final class ScopePanel: PanelView {
                                alignment: i == 0 ? .left : (i == 4 ? .right : .center))
             }
         }
-        for trace in traces where !trace.area.isEmpty {
+        for trace in traces where !trace.area.isEmpty && (focusedMetric == nil || focusedMetric == trace.metric) {
             let color = trace.metric.color
-            let wash = NSGradient(starting: color.withAlphaComponent(0.17), ending: color.withAlphaComponent(0.015))
+            let wash = NSGradient(starting: color.withAlphaComponent(focusedMetric == nil ? 0.22 : 0.43), ending: color.withAlphaComponent(0.015))
             NSGraphicsContext.saveGraphicsState()
             trace.area.addClip()
             wash?.draw(from: .init(x: p.midX, y: p.minY), to: .init(x: p.midX, y: p.maxY), options: [])
             NSGraphicsContext.restoreGraphicsState()
         }
-        for (i, trace) in traces.enumerated() {
+        for (i, trace) in traces.enumerated() where focusedMetric == nil || focusedMetric == trace.metric {
             setPattern(trace.path, index: i, differentiated: differentiate)
             trace.metric.color.setStroke(); trace.path.stroke()
             trace.metric.color.setFill(); trace.dots.fill()
@@ -462,7 +580,7 @@ final class ScopePanel: PanelView {
         PanelInk.white.withAlphaComponent(0.8).setStroke()
         line.stroke()
         guard let index = selected.index else { return }
-        for trace in traces {
+        for trace in traces where focusedMetric == nil || focusedMetric == trace.metric {
             guard let value = trace.values[index] else { continue }
             let y = p.maxY - min(1, max(0, value / ceiling)) * p.height
             let point = NSBezierPath(ovalIn: .init(x: selected.x-3.5, y: y-3.5, width: 7, height: 7))

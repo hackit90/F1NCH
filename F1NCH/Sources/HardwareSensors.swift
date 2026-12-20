@@ -156,12 +156,13 @@ final class ThermalHIDReader {
         }
         let temperature: Int32 = 15
         let readings: [HardwareSensorReading] = (banks ?? []).compactMap { bank in
-            let values = bank.services.compactMap { service -> Double? in
-                guard let event = copyEvent(service, temperature, nil, 0)?.takeRetainedValue() else { return nil }
+            var peak: Double?
+            for service in bank.services {
+                guard let event = copyEvent(service, temperature, nil, 0)?.takeRetainedValue() else { continue }
                 let value = floatField(event, UInt32(temperature) << 16)
-                return (1..<150).contains(value) ? value : nil
+                if (1..<150).contains(value) { peak = max(peak ?? value, value) }
             }
-            guard let peak = values.max() else { return nil }
+            guard let peak else { return nil }
             // Multiple controllers can publish the same product label. Expose
             // their measured maximum explicitly without recording device IDs.
             let label = bank.name + (bank.services.count > 1 ? " (peak)" : "")
