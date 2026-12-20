@@ -1,0 +1,156 @@
+import Foundation
+import SQLite3
+
+func test(_ condition: @autoclosure () -> Bool, _ message: String) {
+    if !condition() { fatalError(message) }
+}
+func sample(_ time: Date, _ cpu: Double?, _ gpu: Double?, _ memory: UInt64? = 2000) -> SystemSample {
+    SystemSample(timestamp: time, cpuPercent: cpu, gpuPercent: gpu,
+                 memoryUsedBytes: memory, memoryTotalBytes: 8000, swapUsedBytes: nil,
+                 diskReadBytesPerSecond: nil, diskWriteBytesPerSecond: 42,
+                 networkInBytesPerSecond: nil, networkOutBytesPerSecond: 300,
+                 loadAverage: [1, 2, 3], processes: [])
+}
+
+let base = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 60) * 60 - 60)
+let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+defer { try? FileManager.default.removeItem(at: directory) }
+let file = directory.appendingPathComponent("history.sqlite3")
+var first: History? = History(file: file)
+let stale = base.addingTimeInterval(-60 * 61 * 24)
+let previous = base.addingTimeInterval(-60 * 12)
+first!.append(sample(stale, 99, nil))
+first!.append(sample(previous.addingTimeInterval(1), 5, nil))
+first!.append(sample(previous.addingTimeInterval(3), 15, 9))
+first!.append(sample(base.addingTimeInterval(1), 2, 2, 1000))
+first!.append(sample(base.addingTimeInterval(3), 4, nil, nil))
+var view = first!.values(at: base.addingTimeInterval(10))
+test(view.count == 3, "24h retention, per-minute compaction, gaps, and recent raw")
+test(view.first!.cpuPercent == 10 && view.first!.gpuPercent == 9 && view.first!.swapUsedBytes == nil, "sparse means")
+test(view.map(\.cpuPercent) == [10, 2, 4], "ordered output")
+try first!.save()
+first = nil
+var second: History? = History(file: file)
+test(second!.loadWarning == nil, "file must load")
+view = second!.values(at: base.addingTimeInterval(10))
+test(view.count == 2 && view.last!.cpuPercent == 3, "restart means")
+test(view.last!.memoryUsedBytes == 1000, "missing bytes should be excluded")
+second!.append(sample(base.addingTimeInterval(8), 12, nil, 3000))
+view = second!.values(at: base.addingTimeInterval(10))
+test(view.count == 3 && view.map(\.cpuPercent) == [10, 3, 12], "preserve saved partial minute plus raw")
+try second!.save()
+second = nil
+let third = History(file: file)
+view = third.values(at: base.addingTimeInterval(10))
+test(view.count == 2 && view.last!.cpuPercent == 6 && view.last!.gpuPercent == 2 && view.last!.memoryUsedBytes == 2000,
+     "per-metric sums and counts across restart")
+try third.save()
+let footprint = try Data(contentsOf: file).count
+test(footprint < 100_000, "small bounded file")
+test(!String(decoding: try! Data(contentsOf: file), as: UTF8.self).contains("processes"), "no process records persisted")
+let corrupt = directory.appendingPathComponent("invalid.sqlite3")
+try Data("invalid database".utf8).write(to: corrupt)
+let broken = History(file: corrupt)
+test(broken.loadWarning != nil, "unreadable history reported")
+broken.append(sample(base, 23, 4))
+test(broken.values(at: base).count == 1, "in-memory tracking survives unreadable file")
+do { try broken.save(); fatalError("save should report corruption") } catch { }
+print("PASS retention, gaps, recent detail, partial-minute restart, missing measurements, privacy, file warnings (\(footprint) bytes)")
+let fullFile = directory.appendingPathComponent("day.sqlite3")
+var full: History? = History(file: fullFile)
+let start = base.addingTimeInterval(-48 * 60 * 60)
+let marker = "CONFIDENTIAL_WORKLOAD_12345"
+for minute in 0...2880 {
+    let record = SystemSample(timestamp: start.addingTimeInterval(Double(minute * 60)), cpuPercent: 20,
+                              gpuPercent: 4, memoryUsedBytes: 2000, memoryTotalBytes: 8000, swapUsedBytes: 50,
+                              diskReadBytesPerSecond: 4.5, diskWriteBytesPerSecond: 9, networkInBytesPerSecond: 50,
+                              networkOutBytesPerSecond: 51, loadAverage: [1, 2, 3],
+                              processes: [ProcessSample(pid: 12345, name: marker, cpuPercent: 77, residentBytes: 8877)])
+    full!.append(record)
+}
+try full!.save()
+var day = full!.values(at: base)
+test(day.count == 1441, "48 hours compacts to 24 hours")
+test(day.allSatisfy { $0.processes.isEmpty && $0.readableProcessCount == 0 }, "process lists dropped in memory")
+test(!String(decoding: try! Data(contentsOf: fullFile), as: UTF8.self).contains(marker), "sensitive name absent")
+full = nil
+let fullReload = History(file: fullFile)
+test(fullReload.loadWarning == nil, "24 hours data reload")
+day = fullReload.values(at: base)
+test(day.count >= 1440 && day.count <= 1441, "24 hours stay bounded after reload")
+let startTime = Date()
+for _ in 0..<100 { _ = fullReload.values(at: base) }
+print("PASS full-day reload and redaction. Chart snapshot mean = \(-startTime.timeIntervalSinceNow * 10) ms; DB = \((try Data(contentsOf: fullFile)).count) bytes")
+let clock = History(file: directory.appendingPathComponent("clock.sqlite3"))
+clock.append(sample(base, 10, nil))
+clock.append(sample(base.addingTimeInterval(8), 80, nil))
+clock.append(sample(base.addingTimeInterval(4), 20, nil))
+test(clock.values(at: base.addingTimeInterval(20)).map(\.cpuPercent) == [10, 20], "rollback removes future raw")
+try clock.save()
+let clockReload = History(file: directory.appendingPathComponent("clock.sqlite3"))
+test(clockReload.values(at: base.addingTimeInterval(20)).first?.cpuPercent == 15, "rollback removes future from persisted minute")
+clockReload.append(sample(base.addingTimeInterval(1), 8, nil))
+try clockReload.save()
+let afterRestartRollback = History(file: directory.appendingPathComponent("clock.sqlite3"))
+test(afterRestartRollback.values(at: base.addingTimeInterval(1)).map(\.cpuPercent) == [8],
+     "clock rollback across restart must not blend the new point with future observations")
+print("PASS backwards clock correction")
+
+// A damaged record should leave the surrounding minutes available. A syntactically
+// valid enormous timestamp must be rejected before converting to an integer key.
+let partialFile = directory.appendingPathComponent("damaged-row.sqlite3")
+var partial: History? = History(file: partialFile)
+let firstDate = base.addingTimeInterval(-240)
+for i in 0..<4 { partial!.append(sample(firstDate.addingTimeInterval(Double(i * 60)), Double(i), nil)) }
+try partial!.save()
+partial = nil
+var connection: OpaquePointer?
+test(sqlite3_open(partialFile.path, &connection) == SQLITE_OK, "open fixture")
+let row = Int64(firstDate.timeIntervalSince1970 / 60)
+let damage = """
+UPDATE minute_v1 SET payload=x'7b' WHERE minute=\(row+1);
+UPDATE minute_v1 SET payload=json_set(CAST(payload AS TEXT),'$.timestamp.sum',1.0e100) WHERE minute=\(row+2);
+"""
+test(sqlite3_exec(connection, damage, nil, nil, nil) == SQLITE_OK, "edit temporary database")
+sqlite3_close(connection)
+let recovered = History(file: partialFile)
+test(recovered.loadWarning != nil && recovered.values(at: base).map(\.cpuPercent) == [0, 3], "preserve good minutes around corrupt rows")
+recovered.append(sample(base, 4, nil))
+try recovered.save()
+test(History(file: partialFile).values(at: base).map(\.cpuPercent) == [0,3,4], "new samples remain durable")
+print("PASS recovery of healthy minutes around malformed and out-of-range history rows")
+
+// A v1 minute has no detailed payload. A v2 sample in the same minute can add
+// trends without assigning observations to the time before the upgrade.
+let upgradedFile = directory.appendingPathComponent("upgrade.sqlite3")
+let legacy = History(file: upgradedFile)
+legacy.append(sample(base, 10, 30))
+try legacy.save()
+var v2: History? = History(file: upgradedFile)
+test(v2!.values(at: base).first?.detail == nil, "legacy minute has no v2 measurements")
+var upgradedPoint = sample(base.addingTimeInterval(10), 20, 40)
+var detail = SystemDetail(uptimeSeconds: 86_400)
+detail.cpuUserPercent = 12
+detail.cpuSystemPercent = 8
+detail.wiredBytes = 64_000
+detail.compressedBytes = 32_000
+detail.systemPowerWatts = 35
+detail.cpuTemperatureCelsius = 49
+detail.cores = [CoreUsage(index: 0, percent: 11)]
+let privateVolume = "PRIVATE_VOLUME_5678"
+detail.volumes = [VolumeReading(id: privateVolume, name: privateVolume, availableBytes: 100, totalBytes: 400, isRemovable: true)]
+detail.interfaces = [InterfaceUsage(name: "en-test", inBytesPerSecond: 1, outBytesPerSecond: 1)]
+upgradedPoint.detail = detail
+v2!.append(upgradedPoint)
+let recent = v2!.values(at: upgradedPoint.timestamp).last!
+test(recent.detail?.cores.isEmpty == true && recent.detail?.interfaces.isEmpty == true, "live detail stays out of chart history")
+test(recent.detail?.volumes == nil, "omit volume identity in tray history")
+test(fullReload.values(at: base, duration: 600).allSatisfy { base.timeIntervalSince($0.timestamp) <= 600 }, "seed only ten minutes of observations")
+try v2!.save()
+test(!String(decoding: try! Data(contentsOf: upgradedFile), as: UTF8.self).contains(privateVolume), "volume identity absent from SQLite")
+v2 = nil
+let afterUpgrade = History(file: upgradedFile).values(at: upgradedPoint.timestamp).last!
+test(afterUpgrade.cpuPercent == 15 && afterUpgrade.detail?.cpuUserPercent == 12 && afterUpgrade.detail?.systemPowerWatts == 35, "legacy and v2 share minute safely")
+test(afterUpgrade.detail?.wiredBytes == 64_000 && afterUpgrade.detail?.compressedBytes == 32_000, "byte counts retain their numeric values")
+test(afterUpgrade.detail?.cpuTemperatureCelsius == 49 && afterUpgrade.detail?.gpuTemperatureCelsius == nil, "sensor history preserves missing values")
+print("PASS upgrade from a v1 minute and optional sensor trends")
