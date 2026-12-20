@@ -1,0 +1,377 @@
+import AppKit
+import AVFoundation
+
+enum Surface {
+    case dashboard, status, popover, about
+}
+
+@main struct VisualRun {
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let preferences = UserDefaults.standard
+        guard let domain = Bundle.main.bundleIdentifier, domain.hasPrefix("local.fluxfinch.visualtest."),
+              CommandLine.arguments.count == 2 else {
+            fputs("Start this test via Tests/Visual/run.sh\n", stderr)
+            exit(2)
+        }
+        preferences.set(TrayMetric.allCases.map(\.rawValue), forKey: "menuBarMetrics")
+        preferences.set("graphsAndValues", forKey: "menuBarStyle")
+        Task { @MainActor in
+            do {
+                try await Tour().run(url: URL(fileURLWithPath: CommandLine.arguments[1]))
+                preferences.removePersistentDomain(forName: domain)
+                app.terminate(nil)
+            } catch {
+                fputs("Visual test failed: \(error.localizedDescription)\n", stderr)
+                preferences.removePersistentDomain(forName: domain)
+                exit(1)
+            }
+        }
+        app.run()
+    }
+}
+
+@MainActor final class Tour {
+    let data = VisualFixture()
+    let network = RecordingNetwork()
+    let probe = RecordingProbe()
+    let speedTester = RecordingSpeedTest()
+    let testPasteboard = NSPasteboard.withUniqueName()
+    private let speedHistoryFile = FileManager.default.temporaryDirectory
+        .appendingPathComponent("fluxfinch-visual-speed-" + UUID().uuidString, isDirectory: true)
+        .appendingPathComponent("history.json")
+    lazy var dashboard = makeDashboard()
+
+    func makeDashboard() -> DashboardController {
+        DashboardController(machine: "Mac Studio  ·  Apple M4 Max  ·  16 CPU cores", readNetwork: network.read,
+                            networkProbe: probe, networkPasteboard: testPasteboard, speedTester: speedTester,
+                            speedHistory: SpeedTestHistory(file: speedHistoryFile))
+    }
+
+    func persistedSpeedHistory() throws -> Data {
+        try Data(contentsOf: speedHistoryFile)
+    }
+
+    let options = NSMenu(title: "Fluxfinch")
+    lazy var tray: TrayController = {
+        let tray = TrayController(settingsMenu: options) { [weak self] in self?.dashboard.present() }
+        tray.onSection = { [weak self] section in
+            self?.dashboard.present()
+            self?.dashboard.showSection(section)
+        }
+        return tray
+    }()
+    let clock = ProcessInfo.processInfo
+    let focusedSpeed = ProcessInfo.processInfo.environment["SG_QA_TOUR"] == "speed"
+    var surface: Surface = .dashboard
+    var aboutPanel: NSWindow?
+    var showFixtureSensors = true
+    var history: [SystemSample] = []
+    var lastTick = -1
+    var beginning = 0.0
+    var recorder: VisualRecorder!
+    var speed: Double = 1
+    var window: NSWindow { dashboard.window! }
+    var page: NSView { window.contentView! }
+
+    func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+
+    func element<T: NSView>(_ label: String, in root: NSView, as type: T.Type) throws -> T {
+        guard let match = descendants(root).compactMap({ $0 as? T }).first(where: {
+            !$0.isHiddenOrHasHiddenAncestor && $0.accessibilityLabel() == label
+        }) else { throw VisualFailure("Missing visible control: \(label)") }
+        return match
+    }
+
+    func press(_ label: String, in root: NSView) throws {
+        let control = try element(label, in: root, as: NSView.self)
+        if let button = control as? NSButton {
+            guard button.isEnabled, let action = button.action, button.sendAction(action, to: button.target) else {
+                throw VisualFailure("Unresponsive button: \(label)")
+            }
+        } else if !control.accessibilityPerformPress() {
+            throw VisualFailure("Unresponsive control: \(label)")
+        }
+    }
+
+    func nav(_ section: DashboardSection, using label: String? = nil) throws {
+        try press(label ?? section.name, in: page)
+        try check(dashboard.currentSection == section, "Navigation to \(section.name)")
+    }
+
+    func select(_ segment: Int, _ label: String) throws {
+        let control = try element(label, in: page, as: NSSegmentedControl.self)
+        control.selectedSegment = segment
+        guard let action = control.action else { throw VisualFailure("Missing action on \(label)") }
+        try check(control.sendAction(action, to: control.target), "Segment \(label) / \(segment)")
+    }
+
+    func search(_ term: String) throws {
+        dashboard.findProcess()
+        let field = try element("Find process by name or PID", in: page, as: NSSearchField.self)
+        guard let editor = field.currentEditor() as? NSTextView else { throw VisualFailure("Search field did not receive keyboard focus") }
+        editor.selectAll(nil)
+        if term.isEmpty { editor.deleteBackward(nil) }
+        else { editor.insertText(term, replacementRange: editor.selectedRange()) }
+        try check(field.stringValue == term, "Search term \(term)")
+    }
+
+    func rows(_ count: Int) throws {
+        let table = try element("Processes sorted by CPU or memory", in: page, as: NSTableView.self)
+        try check(table.numberOfRows == count, "Process filter returns \(count) row(s), got \(table.numberOfRows)")
+    }
+
+    func key(_ code: UInt16, character: String) throws {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: clock.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, characters: character,
+                                           charactersIgnoringModifiers: character, isARepeat: false, keyCode: code) else {
+            throw VisualFailure("Cannot generate keyboard event")
+        }
+        window.sendEvent(event)
+    }
+
+    func bounds(_ width: CGFloat, _ height: CGFloat) {
+        let frame = window.frame
+        let size = window.frameRect(forContentRect: CGRect(x: 0, y: 0, width: width, height: height)).size
+        let final = CGRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height)
+        if window.contentMinSize.width > width || window.contentMinSize.height > height {
+            dashboard.fit(to: final)
+        }
+        window.setFrame(final, display: true)
+    }
+
+    func check(_ truth: Bool, _ message: String) throws {
+        if !truth { throw VisualFailure(message) }
+    }
+
+    func statusButton() throws -> NSStatusBarButton {
+        for window in NSApp.windows {
+            if let view = window.contentView, let button = descendants(view).first(where: { $0 is NSStatusBarButton }) as? NSStatusBarButton { return button }
+        }
+        throw VisualFailure("No live status item in test app")
+    }
+
+    func panelWindow() throws -> NSWindow {
+        for candidate in NSApp.windows where candidate.isVisible && candidate !== window {
+            if let root = candidate.contentView, descendants(root).contains(where: { $0.accessibilityLabel() == "Open Dashboard" }) { return candidate }
+        }
+        throw VisualFailure("Popover did not open")
+    }
+
+    func style(_ title: String) throws {
+        let menu = tray.metricsMenuItem().submenu?.items.first { $0.title == "Display Style" }?.submenu
+        guard let item = menu?.items.first(where: { $0.title == title }), let action = item.action,
+              NSApp.sendAction(action, to: item.target, from: item) else { throw VisualFailure("Display style \(title) unavailable") }
+        try check(item.state == .on, "Updated style \(title)")
+    }
+
+    func tick() {
+        let time = max(0, Int((clock.systemUptime - beginning) / data.interval))
+        guard time != lastTick else { return }
+        lastTick = time
+        let sample = data.reading(seconds: time * Int(data.interval), connection: network.state(), includeSensors: showFixtureSensors)
+        if history.last?.timestamp == sample.timestamp { history.removeLast() }
+        history.append(sample)
+        dashboard.refresh(sample: sample, history: history, interval: data.interval)
+        if !focusedSpeed { tray.display(sample, interval: data.interval) }
+    }
+
+    /// A separately timed capture loop is pumped on the real AppKit run loop.
+    /// Stages only change the actual controls and chosen source window.
+    func watch(_ title: String, _ seconds: Double = 2.6, action: () throws -> Void = {}) async throws {
+        try action()
+        try await capture(title, seconds)
+    }
+
+    func capture(_ title: String, _ seconds: Double, onFrame: ((Double) throws -> Void)? = nil) async throws {
+        let start = clock.systemUptime
+        print(String(format: "%5.1f  %@", start - beginning, title))
+        fflush(stdout)
+        repeat {
+            let thisFrame = clock.systemUptime
+            try onFrame?(min(1, (thisFrame - start) / (seconds * speed)))
+            tick()
+            page.layoutSubtreeIfNeeded()
+            let image: CGImage
+            let size: CGSize
+            var statusAppearance: NSAppearance?
+            switch surface {
+            case .status:
+                let button = try statusButton()
+                image = try recorder.frame(status: button)
+                size = button.bounds.size
+                statusAppearance = button.effectiveAppearance
+            case .dashboard, .popover, .about:
+                let target: NSWindow
+                if surface == .popover { target = try panelWindow() }
+                else if surface == .about, let aboutPanel { target = aboutPanel }
+                else { target = window }
+                target.displayIfNeeded()
+                image = try await recorder.frame(window: target)
+                size = target.frame.size
+            }
+            let timestamp = recorder.frames == 0 ? 0 : thisFrame - beginning
+            try await recorder.append(image: image, logicalSize: size, time: timestamp, caption: title, trayAppearance: statusAppearance)
+            let wait = max(0.001, 0.10 - (clock.systemUptime - thisFrame))
+            try await Task.sleep(nanoseconds: UInt64(wait * 1.0e9))
+        } while clock.systemUptime - start < seconds * speed
+    }
+
+    func run(url: URL) async throws {
+        if let fast = ProcessInfo.processInfo.environment["SG_QA_SPEED"], let scale = Double(fast) { speed = max(0.02, min(scale, 1)) }
+        defer {
+            testPasteboard.releaseGlobally()
+            try? FileManager.default.removeItem(at: speedHistoryFile.deletingLastPathComponent())
+        }
+        recorder = try VisualRecorder(url: url)
+        history = data.history()
+        if !focusedSpeed {
+            tray.seedHistory(Array(history.suffix(120)), interval: data.interval)
+        }
+        dashboard.present()
+        bounds(1060, 692)
+        // Leave the user's regular dashboard accessible while recording the
+        // isolated window. A secondary display keeps both real windows visible.
+        if let area = NSScreen.screens.last?.visibleFrame {
+            window.setFrameTopLeftPoint(NSPoint(x: area.minX + 24, y: area.maxY - 32))
+        }
+        try await Task.sleep(nanoseconds: 350_000_000)
+        beginning = clock.systemUptime
+        if focusedSpeed {
+            try await targetedSpeedTour()
+            try await finish(url)
+            return
+        }
+        let readouts = tray.metricsMenuItem()
+        options.addItem(readouts)
+        try await watch("Fluxfinch · system overview", 3.5)
+        try verifyBranding()
+        try await watch("About Fluxfinch · product icon and version", 2.8) {
+            let existing = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+            NSApp.orderFrontStandardAboutPanel(nil)
+            guard let panel = NSApp.windows.first(where: { $0.isVisible && !existing.contains(ObjectIdentifier($0)) }) else {
+                throw VisualFailure("The native About panel did not open")
+            }
+            aboutPanel = panel
+            surface = .about
+        }
+        aboutPanel?.close()
+        aboutPanel = nil
+        surface = .dashboard
+        window.makeKeyAndOrderFront(nil)
+        try await watch("Open Compute from the CPU card") { try nav(.compute, using: "CPU utilization") }
+        try await watch("Show the last ten minutes") {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            try select(0, "Chart history range")
+        }
+        var inspected: ScopePanel!
+        try await watch("Inspect a point on the CPU chart") {
+            inspected = try element(ScopeKind.cpu.title + " history", in: page, as: ScopePanel.self)
+            let point = inspected.convert(NSPoint(x: inspected.bounds.midX, y: inspected.bounds.midY), to: nil)
+            guard let event = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                                timestamp: clock.systemUptime, windowNumber: window.windowNumber,
+                                                context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
+                throw VisualFailure("Cannot generate chart click")
+            }
+            // Validate AppKit's hit test before invoking the same mouse handler.
+            // NSWindow.sendEvent can consume an artificial mouse-down solely
+            // to activate a window on a different display.
+            let location = inspected.convert(event.locationInWindow, from: nil)
+            let hit = inspected.hitTest(inspected.convert(location, to: inspected.superview))
+            try check(hit === inspected || hit?.isDescendant(of: inspected) == true, "Chart sample falls inside the visible control")
+            inspected.mouseDown(with: event)
+            try check(window.firstResponder === inspected && (inspected.accessibilityValue() as? String)?.contains("Selected at") == true, "Chart point selected")
+        }
+        try await watch("Move to the next sample with the arrow key") {
+            let previous = inspected.accessibilityValue() as? String
+            try key(124, character: "\u{F703}")
+            try check(previous != inspected.accessibilityValue() as? String, "Arrow key moved pinned sample")
+        }
+        try await watch("Clear the selection with Escape", 1.5) {
+            try key(53, character: "\u{1B}")
+            try check((inspected.accessibilityValue() as? String)?.contains("Selected at") == false, "Escape clears chart selection")
+        }
+        try await watch("Show the last 24 hours") { try select(2, "Chart history range") }
+        try await watch("Inspect disk activity and interfaces") { try nav(.io); try select(1, "Chart history range") }
+        try await watch("Return to the overview", 1.65) { try nav(.overview) }
+        try await watch("Open Network from the overview") { try nav(.network, using: "Open Network") }
+        try await networkTour()
+        try await sensorTour()
+        try await watch("Rank processes by CPU use") { try nav(.processes); try rows(9) }
+        try await watch("Rank processes by memory use") { try select(1, "Sort processes by") }
+        try await watch("Find a process by name") { try search("Safari"); try rows(1) }
+        try await watch("Search for a process with no results") { try search("no-match"); try rows(0) }
+        try await watch("Find a process by PID") { try search("423"); try rows(1) }
+        try await watch("Clear the search field") { try search(""); try rows(9) }
+        try await watch("Resize the dashboard", 2.8) {
+            try nav(.overview)
+            let initial = page.bounds.size
+            let start = clock.systemUptime
+            let duration = max(0.05, 0.85 * speed)
+            let timer = Timer(timeInterval: 0.035, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { timer.invalidate(); return }
+                    let fraction = min(1, (self.clock.systemUptime - start) / duration)
+                    self.bounds(initial.width + (760 - initial.width) * fraction, initial.height + (515 - initial.height) * fraction)
+                    if fraction == 1 { timer.invalidate() }
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        try check(abs(page.bounds.width - 760) < 1 && abs(page.bounds.height - 515) < 1, "Compact viewport dimensions")
+        for section in DashboardSection.allCases where section != .overview {
+            try await watch("Compact layout · " + section.name, 1.75) { try nav(section) }
+        }
+        try await watch("Scroll through the compact network view", 2.6) {
+            try nav(.network)
+            page.layoutSubtreeIfNeeded()
+            guard let scroll = descendants(page).compactMap({ $0 as? NSScrollView }).first(where: {
+                $0.identifier?.rawValue == "Dashboard scroll area" || $0 === page
+            }), let document = scroll.documentView else { throw VisualFailure("Dashboard scrolling control missing") }
+            let maximum = max(0, document.bounds.height - scroll.contentView.bounds.height)
+            try check(maximum > 0, "Compact network view has no scrollable details")
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: maximum))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try check(scroll.contentView.bounds.origin.y > 0, "Reached lower part of compact page")
+        }
+        try await watch("Menu bar · graphs and values", 3.1) {
+            surface = .status
+            let button = try statusButton()
+            button.appearance = NSAppearance(named: .darkAqua)
+            try check(button.image != nil && (button.accessibilityLabel() ?? "").contains("System Power"), "All menu bar meters")
+        }
+        try await recordMenu(readouts.submenu!)
+        try await watch("Menu bar · light appearance") { try statusButton().appearance = NSAppearance(named: .aqua) }
+        try await watch("Menu bar · graphs only") { try style("Graphs Only") }
+        try await watch("Menu bar · values only") { try style("Values Only") }
+        try await watch("Open the live menu bar panel", 3.5) {
+            try style("Graphs and Values")
+            let button = try statusButton()
+            button.appearance = NSAppearance(named: .darkAqua)
+            guard let action = button.action else { throw VisualFailure("Status button has no action") }
+            try check(button.sendAction(action, to: button.target), "Menu bar opens its panel")
+            surface = .popover
+        }
+        try await watch("Open sensors from the power module", 2.5) {
+            let panel = try panelWindow()
+            try press("Power", in: panel.contentView!)
+            try check(dashboard.currentSection == .sensors, "Power module opens Sensors")
+            surface = .dashboard
+        }
+        try await watch("Restore the full-size overview", 3.2) { bounds(1060, 692); try nav(.overview) }
+        try await finish(url)
+    }
+
+    private func finish(_ url: URL) async throws {
+        try await recorder.finish()
+        let asset = AVURLAsset(url: url)
+        let duration = try await asset.load(.duration).seconds
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        guard let video = tracks.first, try await video.load(.naturalSize) == VisualRecorder.size,
+              duration > 0.85 * (clock.systemUptime - beginning) else { throw VisualFailure("Final video metadata is inconsistent") }
+        try await verifySpeedWindowLifecycle()
+        print("PASS: \(recorder.frames) captured frames, \(String(format: "%.2f", duration)) s, 1440 × 960, H.264.")
+    }
+}
