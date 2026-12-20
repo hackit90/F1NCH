@@ -36,7 +36,7 @@ final class RecordingNetwork {
                                        rxPackets: active ? 82_411 + offset : nil, txPackets: active ? 23_187 + offset : nil,
                                        rxErrors: active ? 7 : nil, txErrors: active ? 0 : nil, mtu: 1500, linkRateBps: active && !wireless ? 1_000_000_000 : nil)
         let wifi = wireless ? WiFiSnapshot(interfaceName: interface, rssiDBm: -58, noiseDBm: -91, snrDB: 33,
-                                           channel: 44, band: "5 GHz", security: "WPA3 Personal", txRateMbps: 866, ssid: state == .hiddenSSID ? nil : "Fluxfinch Lab",
+                                           channel: 44, band: "5 GHz", security: "WPA3 Personal", txRateMbps: 866, ssid: state == .hiddenSSID ? nil : "F1NCH Lab",
                                            channelWidthMHz: 80, phyMode: "802.11ax") : nil
         let loopback = NetworkLinkSnapshot(name: "lo0", type: .other, isUp: true, ipv4Addresses: ["127.0.0.1"],
                                            ipv6Addresses: ["::1"], rxPackets: 4510, txPackets: 4510, rxErrors: 0, txErrors: 0, mtu: 16384)

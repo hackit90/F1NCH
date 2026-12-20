@@ -1,0 +1,9 @@
+.DS_Store
+build/
+*.dmg
+*.app/
+*.mp4
+__pycache__/
+/Fluxfinch-*
+/StudioGauge-*
+/F1NCH-*-Validation.md

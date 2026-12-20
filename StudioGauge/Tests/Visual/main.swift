@@ -10,7 +10,7 @@ enum Surface {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let preferences = UserDefaults.standard
-        guard let domain = Bundle.main.bundleIdentifier, domain.hasPrefix("local.fluxfinch.visualtest."),
+        guard let domain = Bundle.main.bundleIdentifier, domain.hasPrefix("local.f1nch.visualtest."),
               CommandLine.arguments.count == 2 else {
             fputs("Start this test via Tests/Visual/run.sh\n", stderr)
             exit(2)
@@ -39,21 +39,23 @@ enum Surface {
     let speedTester = RecordingSpeedTest()
     let testPasteboard = NSPasteboard.withUniqueName()
     private let speedHistoryFile = FileManager.default.temporaryDirectory
-        .appendingPathComponent("fluxfinch-visual-speed-" + UUID().uuidString, isDirectory: true)
+        .appendingPathComponent("f1nch-visual-speed-" + UUID().uuidString, isDirectory: true)
         .appendingPathComponent("history.json")
     lazy var dashboard = makeDashboard()
 
     func makeDashboard() -> DashboardController {
-        DashboardController(machine: "Mac Studio  ·  Apple M4 Max  ·  16 CPU cores", readNetwork: network.read,
+        let controller = DashboardController(machine: "Mac Studio  ·  Apple M4 Max  ·  16 CPU cores", readNetwork: network.read,
                             networkProbe: probe, networkPasteboard: testPasteboard, speedTester: speedTester,
                             speedHistory: SpeedTestHistory(file: speedHistoryFile))
+        controller.optionsMenu = options
+        return controller
     }
 
     func persistedSpeedHistory() throws -> Data {
         try Data(contentsOf: speedHistoryFile)
     }
 
-    let options = NSMenu(title: "Fluxfinch")
+    let options = NSMenu(title: "F1NCH")
     lazy var tray: TrayController = {
         let tray = TrayController(settingsMenu: options) { [weak self] in self?.dashboard.present() }
         tray.onSection = { [weak self] section in
@@ -72,6 +74,8 @@ enum Surface {
     var beginning = 0.0
     var recorder: VisualRecorder!
     var speed: Double = 1
+    var scene = 0
+    let snapshots = ProcessInfo.processInfo.environment["F1NCH_QA_IMAGES"].map { URL(fileURLWithPath: $0, isDirectory: true) }
     var window: NSWindow { dashboard.window! }
     var page: NSView { window.contentView! }
 
@@ -180,11 +184,17 @@ enum Surface {
     /// A separately timed capture loop is pumped on the real AppKit run loop.
     /// Stages only change the actual controls and chosen source window.
     func watch(_ title: String, _ seconds: Double = 2.6, action: () throws -> Void = {}) async throws {
+        let previous = surface
         try action()
+        // AppKit animates newly presented windows before their first composited frame.
+        if surface != previous, surface == .about || surface == .popover {
+            try await Task.sleep(nanoseconds: 350_000_000)
+        }
         try await capture(title, seconds)
     }
 
     func capture(_ title: String, _ seconds: Double, onFrame: ((Double) throws -> Void)? = nil) async throws {
+        scene += 1
         let start = clock.systemUptime
         print(String(format: "%5.1f  %@", start - beginning, title))
         fflush(stdout)
@@ -210,6 +220,11 @@ enum Surface {
                 target.displayIfNeeded()
                 image = try await recorder.frame(window: target)
                 size = target.frame.size
+            }
+            if let snapshots, clock.systemUptime - start + 0.11 >= seconds * speed {
+                let frame = NSBitmapImageRep(cgImage: image)
+                let file = snapshots.appendingPathComponent(String(format: "%03d.png", scene))
+                try frame.representation(using: .png, properties: [:])?.write(to: file)
             }
             let timestamp = recorder.frames == 0 ? 0 : thisFrame - beginning
             try await recorder.append(image: image, logicalSize: size, time: timestamp, caption: title, trayAppearance: statusAppearance)
@@ -239,15 +254,21 @@ enum Surface {
         try await Task.sleep(nanoseconds: 350_000_000)
         beginning = clock.systemUptime
         if focusedSpeed {
+            MonitorAppearance.dark.apply()
             try await targetedSpeedTour()
             try await finish(url)
             return
         }
         let readouts = tray.metricsMenuItem()
         options.addItem(readouts)
-        try await watch("Fluxfinch · system overview", 3.5)
+        NSApp.appearance = NSAppearance(named: .aqua)
+        try await watch("F1NCH · system overview", 3.5)
         try verifyBranding()
-        try await watch("About Fluxfinch · product icon and version", 2.8) {
+        try verifyPalette()
+        try await watch("Dark appearance · system overview", 3) {
+            MonitorAppearance.dark.apply()
+        }
+        try await watch("About F1NCH · product icon and version", 2.8) {
             let existing = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
             NSApp.orderFrontStandardAboutPanel(nil)
             guard let panel = NSApp.windows.first(where: { $0.isVisible && !existing.contains(ObjectIdentifier($0)) }) else {
@@ -293,6 +314,7 @@ enum Surface {
             try key(53, character: "\u{1B}")
             try check((inspected.accessibilityValue() as? String)?.contains("Selected at") == false, "Escape clears chart selection")
         }
+        try await watch("Switch back to light appearance", 2.2) { MonitorAppearance.light.apply() }
         try await watch("Show the last 24 hours") { try select(2, "Chart history range") }
         try await watch("Inspect disk activity and interfaces") { try nav(.io); try select(1, "Chart history range") }
         try await watch("Return to the overview", 1.65) { try nav(.overview) }
@@ -305,6 +327,7 @@ enum Surface {
         try await watch("Search for a process with no results") { try search("no-match"); try rows(0) }
         try await watch("Find a process by PID") { try search("423"); try rows(1) }
         try await watch("Clear the search field") { try search(""); try rows(9) }
+        try await watch("Switch to dark appearance", 2.4) { MonitorAppearance.dark.apply() }
         try await watch("Resize the dashboard", 2.8) {
             try nav(.overview)
             let initial = page.bounds.size
@@ -335,6 +358,12 @@ enum Surface {
             scroll.contentView.scroll(to: NSPoint(x: 0, y: maximum))
             scroll.reflectScrolledClipView(scroll.contentView)
             try check(scroll.contentView.bounds.origin.y > 0, "Reached lower part of compact page")
+        }
+        try await watch("Open Speed Test directly without starting a transfer") {
+            dashboard.showSpeedTest()
+            try check(!speedTester.isRunning, "Opening Speed Test must never start a transfer")
+            let picker = try element("Network views", in: page, as: NSSegmentedControl.self)
+            try check(picker.selectedSegment == NetworkPage.speedTest.rawValue, "Speed Test shortcut opens its tab")
         }
         try await watch("Menu bar · graphs and values", 3.1) {
             surface = .status
@@ -371,6 +400,7 @@ enum Surface {
         let tracks = try await asset.loadTracks(withMediaType: .video)
         guard let video = tracks.first, try await video.load(.naturalSize) == VisualRecorder.size,
               duration > 0.85 * (clock.systemUptime - beginning) else { throw VisualFailure("Final video metadata is inconsistent") }
+        if !focusedSpeed { try verifyDashboardLayouts() }
         try await verifySpeedWindowLifecycle()
         print("PASS: \(recorder.frames) captured frames, \(String(format: "%.2f", duration)) s, 1440 × 960, H.264.")
     }

@@ -2,7 +2,7 @@ import Foundation
 import os.log
 
 final class MonitorEngine {
-    private let queue = DispatchQueue(label: "studio.gauge.sampling", qos: .utility)
+    private let queue = DispatchQueue(label: "F1NCH.sampling", qos: .utility)
     private let history: History
     private var sampler = Sampler()
     private var timer: DispatchSourceTimer?

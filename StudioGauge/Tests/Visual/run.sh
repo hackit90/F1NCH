@@ -7,17 +7,17 @@ root="${0:A:h:h:h}"
 (( $# == 1 )) || { print -u2 'Supply a new output .mp4 path.'; exit 2; }
 output="${1:A}"
 [[ -n "$output" && "$output" == *.mp4 && ! -e "$output" ]] || { print -u2 'Supply a new output .mp4 path.'; exit 2; }
-work=$(mktemp -d "${TMPDIR:-/tmp}/fluxfinch-ui.XXXXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/f1nch-ui.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-fixture="$work/Fluxfinch Visual Test.app"
+fixture="$work/F1NCH Visual Test.app"
 mkdir -p "$fixture/Contents/MacOS" "$fixture/Contents/Resources"
-cp "$root/Resources/FluxfinchMark.png" "$fixture/Contents/Resources/"
+cp "$root/Resources/F1NCHMark.png" "$fixture/Contents/Resources/"
 (
     cd "$root"
-    xcrun swift Tools/render-icon.swift "$work/Fluxfinch.iconset"
+    xcrun swift Tools/render-icon.swift "$work/F1NCH.iconset"
 )
-iconutil -c icns "$work/Fluxfinch.iconset" -o "$fixture/Contents/Resources/Fluxfinch.icns"
-id="local.fluxfinch.visualtest.$(/usr/bin/uuidgen)"
+iconutil -c icns "$work/F1NCH.iconset" -o "$fixture/Contents/Resources/F1NCH.icns"
+id="local.f1nch.visualtest.$(/usr/bin/uuidgen)"
 # Use the shipping name, version, language inventory and icon declaration.
 # Only the executable and preferences domain belong to the isolated test.
 cp "$root/Resources/Info.plist" "$fixture/Contents/Info.plist"

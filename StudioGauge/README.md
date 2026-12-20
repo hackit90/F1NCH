@@ -1,10 +1,16 @@
-# Fluxfinch 4.1
+# F1NCH 5.0
 
-Fluxfinch is an English-language native system monitor for Intel and Apple silicon Macs running macOS Ventura 13 or later. CPU, memory and system power are visible by default. Each has a current value and a pastel graph in the macOS menu bar. Control-click the readouts and open **Menu Bar Readouts** to choose CPU, GPU, memory, disk, network and system power individually. **Display Style** switches between graphs and values, graphs only, or values only. Hiding all six leaves a clickable finch icon. CPU uses lavender bars, GPU rose dots, RAM mint hatching, disk peach stripes, network a dashed sky-blue line and system power a gold line with a diamond marker. Each readout reserves space for its label, value and graph. Shift-click a readout to open its dashboard section. The memory occupancy ring is in the live panel and dashboard.
+F1NCH is a native macOS system monitor for Intel and Apple silicon Macs running macOS Ventura 13 or later. Open it to see the dashboard. Closing the dashboard leaves the menu bar monitor running.
 
-Click once to open the live panel. Violet and rose bars show user and system CPU time. The pressure dial displays the state reported by macOS. The memory donut shows the used share of physical RAM, with used, total and remaining amounts in GiB. Remaining is total physical RAM minus the app’s used-memory reading. The kernel supplies the separate pressure state. Storage lists free space on each visible local volume. The network graph shows upload above the line and download below it, with a shared scale. Sensors show the available temperatures and fan speed. The power row shows system power in watts and its recent history. On a portable Mac it also reports the battery level and charging state when available.
+The half-circle button in the sidebar switches between **System**, **Light** and **Dark**. The app remembers the appearance and chart range. **Options** gives you access to sampling, readouts, login settings and CSV export.
 
-Select a panel section to open its dashboard page. **Options** opens the menu for readouts, sampling, login and CSV export. **View → Show Menu Bar Panel** (⇧⌘M) opens the panel from the dashboard. The graphs reuse the most recent ten minutes of available observations, including saved one-minute averages after a restart.
+## Menu bar
+
+Click a readout to open the live panel. Shift-click to jump to its dashboard page. Control-click and choose **Menu Bar Readouts** to configure CPU, GPU, memory, disk, network and power. CPU, memory and power are visible by default. **Display Style** switches between graphs and values, graphs only, or values only. Hiding all six leaves a clickable finch. Each graph has a distinct shape and a palette for light and dark menu bars.
+
+In the panel, teal and gold bars show user and system CPU time. The memory ring shows the used share of physical RAM. The pressure label reports the state from macOS. Storage bars show volume use alongside the available space. The network graph places upload above the line and download below it on the same scale. The last two sections show hardware temperatures, fan speed, system power and battery information where available.
+
+Select a section to open its dashboard page. **View → Show Menu Bar Panel** (⇧⌘M) opens the panel from the dashboard. Its graphs show up to ten minutes of readings, including saved one-minute averages after a restart.
 
 ## Dashboard
 
@@ -17,7 +23,7 @@ Select a panel section to open its dashboard page. **Options** opens the menu fo
 | Sensors | CPU and GPU temperature, internal system power, fan tachometers, the power source and a searchable inventory of hardware readings. A MacBook can show its battery percentage and charging state. |
 | Processes | Search the readable process list by executable name or PID. Rank by CPU or resident memory. For an individual process, 100% CPU means one fully used core. |
 
-Use **⌘1** through **⌘5** for Overview, Compute, I/O, Sensors and Processes. **⌘6** opens Network. **⌘F** opens the process search. Click a CPU, GPU or RAM card on Overview to open Compute. Hover over a graph to inspect a time or click to pin it. The arrow keys step through readings and Escape clears the pin. Select **10m**, **1h** or **24h** to change the history range. The first reading establishes the baseline for CPU and transfer rates. Opening Processes immediately lists names, PIDs and memory. The next scheduled sample also shows CPU usage.
+Use **⌘1** through **⌘5** for Overview, Compute, I/O, Sensors and Processes. **⌘6** opens Network. **⌘F** opens the process search. Click a CPU, GPU or RAM card on Overview to open Compute. The miniature charts on the cards use the most recent three minutes. Hover over a history chart to inspect a time, or click and drag to pin a sample. The arrow keys step through readings. Home and End jump to the first and last samples. Escape clears the pin. Select **10m**, **1h** or **24h** to change the history range. The first reading establishes the baseline for CPU and transfer rates. Opening Processes immediately lists names, PIDs and memory. The next scheduled sample also shows CPU usage.
 
 On smaller windows, navigation collapses to icons and the charts stack vertically. Scroll the content to reach the lower cards and tables.
 
@@ -29,13 +35,13 @@ Under **Diagnostics**, the gateway check sends four echo requests and reports lo
 
 The network features are implemented with the macOS frameworks. Stats’ network module and WiFiman Mobile informed the choice of radio and interface readings. Ping and traceroute use the utilities Apple ships with macOS. [Stats network reader](https://github.com/exelban/stats/blob/master/Modules/Net/readers.swift) · [WiFiman features](https://help.ui.com/hc/en-us/articles/205204150-Using-WiFiman) · [Apple network_cmds](https://github.com/apple-oss-distributions/network_cmds)
 
-Open **Speed Test** to track live download, upload and HTTP latency samples against Cloudflare. The test warms the connection, measures the median idle response time and jitter, then runs three concurrent HTTPS flows per direction. Transfer sizes increase from 100 KB to 25 MB per flow. The ramp stops when the rate stabilizes, a batch takes long enough, or the payload reaches the fixed budget of less than 250 MB per test. Throughput uses the 90th percentile of the final batch’s full measurement windows when enough are available and the batch average otherwise. Loaded latency is the median of HTTP probes during moving download data or in-flight upload requests. If a phase yields no overlapping sample, its loaded latency remains unavailable. Jitter is the mean absolute change between consecutive idle measurements.
+Choose **View → Show Speed Test** (⇧⌘T) to open the page. No measurement begins until you press **Start speed test**. The chart lets you track live download, upload and HTTP latency samples against Cloudflare. The test warms the connection, measures the median idle response time and jitter, then runs three concurrent HTTPS flows per direction. Transfer sizes increase from 100 KB to 25 MB per flow. The ramp stops when the rate stabilizes, a batch takes long enough, or the payload reaches the fixed budget of less than 250 MB per test. Throughput uses the 90th percentile of the final batch’s full measurement windows when enough are available and the batch average otherwise. Loaded latency is the median of HTTP probes during moving download data or in-flight upload requests. If a phase yields no overlapping sample, its loaded latency remains unavailable. Jitter is the mean absolute change between consecutive idle measurements.
 
 This measures application throughput along the path to Cloudflare’s edge, with overhead from the browser-style HTTP transfers. Endpoint, route, connection reuse and methodology affect comparison with other services. [Cloudflare reference implementation](https://github.com/cloudflare/speedtest) · [IAB workshop report on end-user measurements](https://www.rfc-editor.org/rfc/rfc9318)
 
-**History** shows up to 150 completed measurements and lets you select a result and compare it with the previous test from the same method. Failed and cancelled runs leave the history intact. **Copy result** copies the selected result as JSON. The archive is stored locally in `~/Library/Application Support/Studio Gauge/speed-tests.json` and shared by the dashboard and CLI. Tests run with 4.0 did not create history entries.
+**History** shows up to 150 completed measurements and lets you select a result and compare it with the previous test from the same method. Failed and cancelled runs leave the history intact. Click a point on the history chart or use the left and right arrow keys to switch tests. **Copy result** copies the selected result as JSON. The archive is stored locally in `~/Library/Application Support/Studio Gauge/speed-tests.json` and shared by the dashboard and CLI. Tests run with 4.0 did not create history entries.
 
-Agents can read JSON with `--network-json`, `--check-gateway`, `--trace-route`, `--speed-test` and `--speed-history` on the StudioGauge executable. The optional `studio-gauge-network` Codex skill is in `Contents/Resources/Skills` inside the app and in the source tree under `Skills`. Copy its folder to `~/.codex/skills` to activate it for future chats.
+Agents can read JSON with `--network-json`, `--check-gateway`, `--trace-route`, `--speed-test` and `--speed-history` on the F1NCH executable. The optional `studio-gauge-network` Codex skill is in `Contents/Resources/Skills` inside the app and in the source tree under `Skills`. Copy its folder to `~/.codex/skills` to activate it for future chats. If you already use the Fluxfinch helper, update it from this release so it finds the renamed executable. The helper also accepts `F1NCH_APP` for a custom install path and falls back to older bundles.
 
 ## Sampling and storage
 
@@ -45,13 +51,13 @@ System power is read from the Mac’s internal sensor on every 5- or 10-second s
 
 The Sensors inventory lists the available SMC and built-in HID readings with their hardware identifiers, groups, units and fan limits. Use the search box or group selector to find an individual channel. Supported Macs can report processor zones, storage and power-management temperatures, voltage, current and DC input power. Some models expose only a subset. Detailed sensor lists are live.
 
-Recent samples retain roughly ten minutes of detail in memory. SQLite retains up to 24 hours of per-minute aggregates in `~/Library/Application Support/Studio Gauge/history.sqlite3`. History is flushed approximately once a minute and on normal quit. Sleep and stopped sessions create gaps. The upgrade reads previous Studio Gauge histories. Newly introduced metrics begin at the first supporting observation.
+Recent samples retain roughly ten minutes of detail in memory. SQLite retains up to 24 hours of per-minute aggregates in `~/Library/Application Support/Studio Gauge/history.sqlite3`. History is flushed approximately once a minute and on normal quit. Sleep and stopped sessions create gaps. The stable bundle identifier, preferences domain and storage paths preserve Fluxfinch and Studio Gauge histories. Newly introduced metrics begin at the first supporting observation.
 
 **Monitor → Export History…** saves local CSV with UTC timestamps, sample resolution, resource utilization, throughput, memory breakdown, load, temperature, system power and battery percentage where available. Older samples leave newly introduced columns empty. Process names and PIDs are used by the live process view. All monitoring and history storage run locally.
 
 ## Install from the disk image
 
-Open the Universal DMG and drag **Fluxfinch** onto **Applications**. When updating, quit the running monitor before copying Fluxfinch. If upgrading from Studio Gauge, use the same Applications folder and remove the previous app after confirming that Fluxfinch opens. Eject the image and open the installed app from Finder. The app uses your existing preferences and local history and can start at login from the Monitor menu.
+Open the Universal DMG and drag **F1NCH** onto **Applications**. When updating, quit the running monitor before copying F1NCH. If upgrading from Fluxfinch or Studio Gauge, use the same Applications folder and remove the previous app after confirming that F1NCH opens. Eject the image and open the installed app from Finder. The app uses your existing preferences and local history and can start at login from the Monitor menu.
 
 A local ad-hoc build can trigger an unidentified-developer notice after downloading. macOS provides a per-app approval on eligible devices; managed Macs follow their organization’s policy. [Apple’s first-open instructions](https://support.apple.com/102445)
 
@@ -61,14 +67,14 @@ The project uses Swift, AppKit, Mach, IOKit, SQLite and the system-provided ps. 
 
 ```sh
 ./build.sh
-open "build/Fluxfinch.app"
+open "build/F1NCH.app"
 ```
 
 For installation on the current account, quit any running copy first, then use the following commands from the source directory.
 
 ```sh
 ./build.sh "$HOME/Applications"
-open "$HOME/Applications/Fluxfinch.app" --args --enable-login
+open "$HOME/Applications/F1NCH.app" --args --enable-login
 ```
 
 Both the app and image can be rebuilt from this source.
@@ -86,8 +92,8 @@ A login launch starts in the menu bar. For a manual menu-bar-only launch, quit t
 The binary can print a ten-second diagnostic sample, including the CPU and memory leaders, or report the macOS login-item status.
 
 ```sh
-"$HOME/Applications/Fluxfinch.app/Contents/MacOS/StudioGauge" --sample
-"$HOME/Applications/Fluxfinch.app/Contents/MacOS/StudioGauge" --login-status
+"$HOME/Applications/F1NCH.app/Contents/MacOS/F1NCH" --sample
+"$HOME/Applications/F1NCH.app/Contents/MacOS/F1NCH" --login-status
 ```
 
 Regression tests use temporary storage. The cadence check includes real five- and ten-second waits.
@@ -112,7 +118,7 @@ xcrun swiftc -O Sources/{Sampler,Telemetry,HardwareSensors}.swift Tests/Sensors/
 build/check-sensors
 ```
 
-The visual UI test captures the app windows using ScreenCaptureKit, draws the system-hosted menu bar button from its live view and encodes an H.264 movie with AVFoundation. The test uses generated sample data in a separate app with its own settings. On macOS 14.4 or later, from the project directory run `Tests/Visual/run.sh /tmp/Fluxfinch-UI-Test.mp4` with a new output path. Set `SG_QA_TOUR=speed` for the focused speed-test and history tour.
+The visual UI test captures the app windows using ScreenCaptureKit, draws the system-hosted menu bar button from its live view and encodes an H.264 movie with AVFoundation. The test uses generated sample data in a separate app with its own settings. On macOS 14.4 or later, from the project directory run `Tests/Visual/run.sh /tmp/F1NCH-UI-Test.mp4` with a new output path. Set `SG_QA_TOUR=speed` for the focused speed-test and history tour. For stills, point `F1NCH_QA_IMAGES` at a new, empty directory. The full tour checks contrast in four appearances and the layout of every dashboard page at seven window sizes.
 
 ## References and notices
 

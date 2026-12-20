@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 
 /// Check the exported movie, including its composited captions and frames.
-/// The app-content area excludes captions, footers and the Fluxfinch mark.
+/// The app-content area excludes captions, footers and the F1NCH mark.
 func hasAppContent(_ image: CVPixelBuffer) -> Bool {
     CVPixelBufferLockBaseAddress(image, .readOnly)
     defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }

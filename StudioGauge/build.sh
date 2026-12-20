@@ -8,29 +8,29 @@ dest="${1:-$source_root/build}"
 dest="${dest:A}"
 mkdir -p "$dest"
 cd "$source_root"
-stage=$(mktemp -d "$dest/.studiogauge.XXXXXXXX")
+stage=$(mktemp -d "$dest/.f1nch.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-app="$stage/Fluxfinch.app"
+app="$stage/F1NCH.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Resources/Info.plist "$app/Contents/Info.plist"
-cp Resources/FluxfinchMark.png Resources/ThirdPartyNotices.txt "$app/Contents/Resources/"
+cp Resources/F1NCHMark.png Resources/ThirdPartyNotices.txt "$app/Contents/Resources/"
 /usr/bin/ditto Skills "$app/Contents/Resources/Skills"
 
 min_os=$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$app/Contents/Info.plist")
 bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")
 sdk=$(/usr/bin/xcrun --sdk "${SDKROOT:-macosx}" --show-sdk-path)
-executable="$app/Contents/MacOS/StudioGauge"
+executable="$app/Contents/MacOS/F1NCH"
 slices=()
 for arch in arm64 x86_64; do
-    slice="$stage/StudioGauge-$arch"
+    slice="$stage/F1NCH-$arch"
     /usr/bin/xcrun swiftc -O -swift-version 5 -sdk "$sdk" -target "${arch}-apple-macos${min_os}" Sources/*.swift -o "$slice"
     slices+=("$slice")
 done
 /usr/bin/xcrun lipo -create "${slices[@]}" -output "$executable"
 /usr/bin/xcrun lipo "$executable" -verify_arch arm64
 /usr/bin/xcrun lipo "$executable" -verify_arch x86_64
-/usr/bin/xcrun swift Tools/render-icon.swift "$stage/Fluxfinch.iconset"
-/usr/bin/iconutil -c icns "$stage/Fluxfinch.iconset" -o "$app/Contents/Resources/Fluxfinch.icns"
+/usr/bin/xcrun swift Tools/render-icon.swift "$stage/F1NCH.iconset"
+/usr/bin/iconutil -c icns "$stage/F1NCH.iconset" -o "$app/Contents/Resources/F1NCH.icns"
 
 identity="${STUDIO_GAUGE_SIGN_IDENTITY:--}"
 sign_options=(--force --options runtime --identifier "$bundle_id")
@@ -40,7 +40,7 @@ if [[ "$identity" != "-" ]]; then sign_options+=(--timestamp); fi
 
 # Stage and destination share a filesystem. The old complete bundle stays at the
 # target until the new verified bundle is ready to replace it in one rename.
-target="$dest/Fluxfinch.app"
+target="$dest/F1NCH.app"
 /usr/bin/xcrun swift - "$app" "$target" "$bundle_id" <<'SWIFT'
 import Darwin
 import Foundation

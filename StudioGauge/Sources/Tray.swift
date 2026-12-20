@@ -15,6 +15,28 @@ enum TrayMetric: String, CaseIterable {
         }
     }
 
+    var symbol: String {
+        switch self {
+        case .cpu: return "cpu"
+        case .gpu: return "display"
+        case .ram: return "memorychip"
+        case .disk: return "internaldrive"
+        case .network: return "network"
+        case .power: return "bolt"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .cpu: return "Total CPU use across all cores"
+        case .gpu: return "GPU utilization when reported by the system"
+        case .ram: return "Percentage of physical memory in use"
+        case .disk: return "Combined disk reads and writes per second"
+        case .network: return "Combined downloads and uploads per second"
+        case .power: return "Measured total system power in watts"
+        }
+    }
+
     var shortName: String {
         switch self {
         case .cpu: return "CPU"
@@ -147,7 +169,7 @@ enum TrayStyle: String, CaseIterable {
     }
 }
 
-private struct StatusInk {
+struct StatusInk {
     let line: NSColor
     let wash: NSColor
     let text: NSColor
@@ -156,16 +178,16 @@ private struct StatusInk {
         let pastel: UInt32
         let strong: UInt32
         switch metric {
-        case .cpu:     (pastel, strong) = (0xC0AEFF, 0x604596)
-        case .gpu:     (pastel, strong) = (0xFFAFC6, 0x983657)
-        case .ram:     (pastel, strong) = (0x61E0EA, 0x0F6174)
-        case .disk:    (pastel, strong) = (0xFFB59E, 0x914329)
-        case .network: (pastel, strong) = (0x8CCFFF, 0x205B93)
-        case .power:   (pastel, strong) = (0xFFC06A, 0x845015)
+        case .cpu:     (pastel, strong) = (0xC1BEFF, 0x513A8B)
+        case .gpu:     (pastel, strong) = (0xFFB7CF, 0x90224F)
+        case .ram:     (pastel, strong) = (0x5BE4D4, 0x00574E)
+        case .disk:    (pastel, strong) = (0xFFB69D, 0x873619)
+        case .network: (pastel, strong) = (0x93D8FF, 0x124A7E)
+        case .power:   (pastel, strong) = (0xFFCB72, 0x754600)
         }
         line = PanelInk.rgb(dark ? pastel : strong)
-        wash = PanelInk.rgb(pastel).withAlphaComponent(dark ? 0.28 : 0.78)
-        text = dark ? .white : PanelInk.rgb(0x132036)
+        wash = line.withAlphaComponent(dark ? 0.26 : 0.21)
+        text = dark ? .white : PanelInk.railBackground
     }
 }
 
@@ -181,7 +203,7 @@ private final class MenuBarAppearanceObserver: NSView {
 // plot have disjoint bounds, including the full-width graph-only variant.
 struct TrayReadoutLayout {
     static let height: CGFloat = 22
-    static let titleFont = NSFont.systemFont(ofSize: 8.5, weight: .semibold)
+    static let titleFont = NSFont.systemFont(ofSize: 9, weight: .bold)
     static let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
     let title: NSRect
     let value: NSRect?
@@ -227,13 +249,13 @@ struct TrayReadoutLayout {
 
     // Center the actual ink, including digits, dash and percent. NSString.draw(in:)
     // reserves line leading that would otherwise eat into the next row at this size.
-    func drawText(_ text: String, font: NSFont, color: NSColor, in frame: NSRect, centered: Bool) {
+    func drawText(_ text: String, font: NSFont, color: NSColor, in frame: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
             .font: font, .foregroundColor: color
         ]))
         let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-        let x = centered ? frame.midX - ink.width / 2 : frame.minX
+        let x = frame.midX - ink.width / 2
         context.saveGState()
         context.clip(to: frame)
         context.textMatrix = .identity
@@ -290,9 +312,9 @@ private struct StatusColumn {
             NSRect(x: 0, y: 5, width: 0.75, height: 12).fill()
         }
         layout.drawText(metric.shortName, font: TrayReadoutLayout.titleFont,
-                        color: foreground.withAlphaComponent(0.86), in: layout.title, centered: style == .graphs)
+                        color: foreground.withAlphaComponent(0.95), in: layout.title)
         if let rect = layout.value {
-            layout.drawText(value, font: TrayReadoutLayout.valueFont, color: foreground, in: rect, centered: false)
+            layout.drawText(value, font: TrayReadoutLayout.valueFont, color: foreground, in: rect)
         }
         if let rect = layout.plot {
             context?.clip(to: rect)
@@ -323,7 +345,7 @@ private struct StatusColumn {
                 fill.addClip()
                 drawInterior(in: rect, ink: ink)
                 NSGraphicsContext.restoreGraphicsState()
-                if metric != .cpu {
+                if metric != .cpu || segment.allSatisfy({ $0.y == 0 }) {
                     ink.line.setStroke()
                     trace.lineWidth = metric == .power ? 1.65 : 1.35
                     trace.lineJoinStyle = .round
@@ -342,7 +364,7 @@ private struct StatusColumn {
                 marker.close()
                 marker.fill()
             } else {
-                NSBezierPath(ovalIn: NSRect(x: end.x-0.9, y: end.y-0.9, width: 1.8, height: 1.8)).fill()
+                NSBezierPath(ovalIn: NSRect(x: end.x-1.2, y: end.y-1.2, width: 2.4, height: 2.4)).fill()
             }
         }
     }
@@ -398,6 +420,16 @@ final class TrayController: NSObject, NSMenuDelegate {
     private var points: [TrayPoint] = []
     private var interval = 10.0
     private var previousStrings: [String]?
+    // A template lets the system tint the finch for the actual menu bar backdrop,
+    // which can differ from the appearance of the application's windows.
+    private static let finch: NSImage = {
+        let mark = NSImage(size: NSSize(width: 20, height: 20), flipped: true) { rect in
+            PanelInk.drawBrand(in: rect)
+            return true
+        }
+        mark.isTemplate = true
+        return mark
+    }()
     private var columnRanges: [(metric: TrayMetric, range: Range<CGFloat>)] = []
     private static let preference = "menuBarMetrics"
 
@@ -495,8 +527,8 @@ final class TrayController: NSObject, NSMenuDelegate {
             entry.representedObject = metric.rawValue
             entry.target = self
             entry.state = selected.contains(metric) ? .on : .off
-            if metric == .power { entry.toolTip = "Measured total system power in watts" }
-            if metric == .disk || metric == .network { entry.toolTip = "Combined read/write or network traffic per second" }
+            entry.image = NSImage(systemSymbolName: metric.symbol, accessibilityDescription: nil)
+            entry.toolTip = metric.help
             menu.addItem(entry)
         }
         menu.addItem(.separator())
@@ -597,10 +629,7 @@ final class TrayController: NSObject, NSMenuDelegate {
             previousStrings = values
             if visible.isEmpty {
                 columnRanges = []
-                let glyph = NSImage(systemSymbolName: "gauge.with.dots.needle.50percent", accessibilityDescription: nil)
-                    ?? NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)
-                glyph?.isTemplate = true
-                button.image = glyph
+                button.image = Self.finch
                 status.length = NSStatusItem.squareLength
             } else {
                 let mode = style
@@ -627,16 +656,17 @@ final class TrayController: NSObject, NSMenuDelegate {
                 button.image = image
             }
         }
-        let summary = visible.map { metric -> String in
-            let label = metric.title + " " + (current?.readout(metric, compact: false) ?? "unavailable")
+        let lines = visible.map { metric -> String in
+            let reading = current?.readout(metric, compact: false) ?? "—"
+            let label = metric.title + " " + (reading == "—" ? "unavailable" : reading)
             if metric == .ram, let memory = latestSample?.memoryBreakdown {
                 func gib(_ bytes: UInt64) -> String { String(format: "%.1f GiB", Double(bytes) / 1_073_741_824) }
                 return label + " (" + gib(memory.used) + " used of " + gib(memory.total) + ", " + gib(memory.remaining) + " remaining)"
             }
             return label
-        }.joined(separator: ", ")
-        button.setAccessibilityLabel(summary.isEmpty ? "Fluxfinch" : "Fluxfinch, " + summary)
-        var information = summary.isEmpty ? [] : [summary]
+        }
+        button.setAccessibilityLabel((["F1NCH"] + lines).joined(separator: ", "))
+        var information = ["F1NCH"] + lines
         if !visible.isEmpty, style != .values, let first = points.first, let last = points.last, first.date < last.date {
             information.append("Trend · " + TrayFormat.duration(last.date.timeIntervalSince(first.date)))
             if visible.contains(.disk) || visible.contains(.network) {

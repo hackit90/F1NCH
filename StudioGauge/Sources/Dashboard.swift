@@ -2,8 +2,6 @@ import AppKit
 
 enum DashboardSection: Int, CaseIterable {
     case overview, compute, io, sensors, processes, network
-    // Keep the original Command-1…5 key equivalents as the navigation grows.
-    static let allCases: [DashboardSection] = [.overview, .compute, .io, .network, .sensors, .processes]
     var name: String {
         switch self {
         case .overview: return "Overview"
@@ -36,105 +34,12 @@ enum DashboardSection: Int, CaseIterable {
     }
 }
 
-private final class NavButton: NSButton {
-    let section: DashboardSection
-    var compact = false { didSet { if oldValue != compact { needsDisplay = true } } }
-    var chosen = false { didSet { needsDisplay = true; setAccessibilityValue(chosen ? "Selected" : "") } }
-    init(_ section: DashboardSection) {
-        self.section = section
-        super.init(frame: .zero)
-        title = section.name
-        isBordered = false; setButtonType(.momentaryPushIn); focusRingType = .exterior
-        setAccessibilityLabel(section.name)
-        toolTip = "\(section.name) (⌘\(section.rawValue + 1))"
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx:0.5,dy:0.5)
-        if chosen || isHighlighted {
-            (chosen ? PanelInk.railSelection : PanelInk.railLine).setFill()
-            NSBezierPath(roundedRect:rect,xRadius:7,yRadius:7).fill()
-            if chosen {
-                PanelInk.cyan.setFill()
-                NSBezierPath(roundedRect:.init(x:rect.minX+1,y:rect.midY-7,width:2.4,height:14),xRadius:1.2,yRadius:1.2).fill()
-            }
-        }
-        let color = chosen ? PanelInk.white : PanelInk.navText
-        let config = NSImage.SymbolConfiguration(pointSize:13,weight:.medium).applying(.init(paletteColors:[color]))
-        if let img = NSImage(systemSymbolName:section.symbol,accessibilityDescription:nil)?.withSymbolConfiguration(config) {
-            let xy = NSRect(x:compact ? (bounds.width-18)/2 : 11,y:(bounds.height-17)/2,width:18,height:17)
-            img.draw(in:xy,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
-        }
-        guard !compact else { return }
-        let text = section.name as NSString
-        let attrs: [NSAttributedString.Key:Any] = [.font:NSFont.systemFont(ofSize:13,weight:chosen ? .semibold : .medium),.foregroundColor:color]
-        text.draw(at:.init(x:36,y:(bounds.height-text.size(withAttributes:attrs).height)/2),withAttributes:attrs)
-    }
-}
-
-private final class Rail: PanelView {
-    let nav = DashboardSection.allCases.map(NavButton.init)
-    let live = PanelInk.text("Starting",size:12,weight:.medium,tone:PanelInk.white)
-    let timing = PanelInk.text("Waiting for a sample",size:10,tone:PanelInk.navText,mono:true)
-    let clock = PanelInk.text("—",size:17,weight:.medium,tone:PanelInk.white,mono:true)
-    let date = PanelInk.text("",size:10,tone:PanelInk.navText,mono:true)
-    let dot = PanelView(PanelInk.muted,corners:2)
-    let brand = PanelInk.text("Fluxfinch", size:19,weight:.bold,tone:PanelInk.white)
-    var onSelect: ((DashboardSection)->Void)?
-    init() {
-        super.init(PanelInk.railBackground)
-        brand.font = PanelInk.displayFont(size:20,weight:.bold)
-        for b in nav {
-            b.target = self; b.action = #selector(selectSection(_:)); addSubview(b)
-        }
-        for v in [brand,live,timing,clock,date,dot] as [NSView] { addSubview(v) }
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    @objc private func selectSection(_ b: NavButton) { onSelect?(b.section) }
-    func select(_ section: DashboardSection) { for b in nav { b.chosen = b.section == section } }
-    func update(_ time: Date, interval: TimeInterval) {
-        live.stringValue = "Live"; dot.layer?.backgroundColor = PanelInk.cyan.cgColor
-        dot.toolTip = "Last sample at " + PanelValue.clock.string(from:time) + " · Every " + PanelValue.n(interval,0) + " s"
-        timing.stringValue = "Every " + PanelValue.n(interval,interval.rounded() == interval ? 0 : 1) + " s"
-        clock.stringValue = PanelValue.clock.string(from:time)
-        date.stringValue = PanelValue.date.string(from:time)
-    }
-    override func layout() {
-        super.layout()
-        let w = bounds.width
-        let compact = w < 100
-        for v in [brand, timing, clock, date] { v.isHidden = compact }
-        live.isHidden = compact
-        brand.frame = .init(x:49,y:15,width:max(0,w-52),height:30)
-        for (i,b) in nav.enumerated() {
-            b.compact = compact
-            b.frame = .init(x:8,y:73+CGFloat(i)*42,width:w-16,height:36)
-        }
-        let bottom = bounds.maxY
-        dot.frame = .init(x:compact ? (w-7)/2 : 18,y:compact ? bottom-24 : bottom-98,width:7,height:7)
-        live.frame = .init(x:32,y:bottom-104,width:max(0,w-40),height:21)
-        timing.frame = .init(x:17,y:bottom-80,width:w-24,height:16)
-        clock.frame = .init(x:16,y:bottom-54,width:w-20,height:26)
-        date.frame = .init(x:17,y:bottom-28,width:w-20,height:15)
-    }
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let compact = bounds.width < 100
-        let size: CGFloat = 35
-        PanelInk.drawBrand(in:NSRect(x:compact ? (bounds.width-size)/2 : 10,y:12,width:size,height:size))
-        PanelInk.railLine.setFill()
-        NSBezierPath(rect:.init(x:12,y:60,width:bounds.width-24,height:1)).fill()
-        NSBezierPath(rect:.init(x:14,y:bounds.height-(compact ? 39 : 117),width:bounds.width-28,height:1)).fill()
-        NSBezierPath(rect:.init(x:bounds.width-1,y:0,width:1,height:bounds.height)).fill()
-    }
-}
-
 private final class DashboardScreen: PanelView {
     let rail = Rail()
     let heading = PanelInk.text("System overview",size:30,weight:.semibold)
     let host = PanelInk.text(size:12.5,tone:PanelInk.muted)
     let range = PanelSelector(["10m","1h","24h"],label:"Chart history range")
-    let rangeLabel = PanelInk.text("History range",size:10.5,tone:PanelInk.muted)
+    let rangeLabel = PanelInk.text("History",size:12,weight:.medium,tone:PanelInk.muted)
     let cards = (0..<3).map { _ in GaugeCard() }
     let memoryCard = MemoryCard()
     let networkCard = NetworkCard()
@@ -146,7 +51,7 @@ private final class DashboardScreen: PanelView {
     private var networkSnapshot: NetworkSnapshot?
     private let networkTime = PanelInk.text(size:11,tone:PanelInk.muted)
     private var networkPage: NetworkPage { NetworkPage(rawValue:networkTabs.selectedSegment) ?? .traffic }
-    private var detailedNetwork: Bool { section == .network && networkPage != .traffic }
+    var detailedNetwork: Bool { section == .network && networkPage != .traffic }
     var onSpeedRunningChange: (() -> Void)?
     var speedIsRunning: Bool { networkDetail.speedIsRunning }
     func stopActiveTests() { networkDetail.stopActiveTests() }
@@ -182,6 +87,8 @@ private final class DashboardScreen: PanelView {
         networkRefresh.toolTip = "Refresh connection details"
         networkTime.alignment = .right
         networkCopy.bezelStyle = .rounded
+        networkCopy.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+        networkCopy.imagePosition = .imageLeading
         networkCopy.isEnabled = false
         networkCopy.target = self; networkCopy.action = #selector(copyNetwork)
         networkCopy.setAccessibilityLabel("Copy connection JSON")
@@ -197,7 +104,12 @@ private final class DashboardScreen: PanelView {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.documentView = canvas
-        range.selectedSegment = 1; range.target = self; range.action = #selector(rangeChanged)
+        let savedRange = UserDefaults.standard.object(forKey:"chartRange") as? Int ?? 1
+        range.selectedSegment = (0...2).contains(savedRange) ? savedRange : 1
+        for (i, label) in ["Last ten minutes", "Last hour", "Last 24 hours"].enumerated() {
+            range.setToolTip(label, forSegment: i)
+        }
+        range.target = self; range.action = #selector(rangeChanged)
         rangeLabel.alignment = .right
         for v in [rail, heading, host, range, rangeLabel, networkTabs, networkTime, networkRefresh, networkCopy, scroll] as [NSView] { addSubview(v) }
         for v in [strip, core, links, cooling, process, memoryCard, networkCard, networkDetail] as [NSView] { canvas.addSubview(v) }
@@ -207,7 +119,9 @@ private final class DashboardScreen: PanelView {
         let meaning = "Physical network interfaces. Download and upload include traffic on the local network and the internet."
         links.toolTip = meaning
         plots[.network]?.toolTip = meaning
-        for p in plots.values { canvas.addSubview(p) }
+        for kind in [ScopeKind.utilization, .cpu, .ram, .disk, .network, .temperature, .power] {
+            if let plot = plots[kind] { canvas.addSubview(plot) }
+        }
         choose(.overview)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -253,7 +167,14 @@ private final class DashboardScreen: PanelView {
         needsLayout = true
     }
     @objc private func openNetwork() { rail.onSelect?(.network) }
-    @objc private func rangeChanged() { onRange?() }
+    @objc private func rangeChanged() {
+        UserDefaults.standard.set(range.selectedSegment, forKey: "chartRange")
+        onRange?()
+    }
+    func selectSpeedTest() {
+        networkTabs.selectedSegment = NetworkPage.speedTest.rawValue
+        changeNetworkPage()
+    }
     func choose(_ section: DashboardSection) {
         self.section = section
         networkTabs.selectedSegment = NetworkPage.traffic.rawValue
@@ -297,28 +218,43 @@ private final class DashboardScreen: PanelView {
     override func layout() {
         super.layout()
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let railWidth: CGFloat = bounds.width < 1018 ? 58 : 170
-        let margin: CGFloat = railWidth < 100 ? 16 : 22
+        let compact = bounds.width < 1040
+        let railWidth: CGFloat = compact ? 86 : 192
+        let margin: CGFloat = compact ? 14 : 22
         rail.frame = NSRect(x:0, y:0, width:railWidth, height:bounds.height)
         let left = railWidth + margin
         let width = max(1,bounds.width - left - margin)
-        let rangeWidth: CGFloat = width < 520 ? 120 : 146
-        let headerTextWidth = width - (range.isHidden ? 0 : rangeWidth + 12)
-        heading.font = PanelInk.displayFont(size:width < 520 ? 24 : 31, weight:.bold)
-        heading.frame = NSRect(x:left, y:9, width:headerTextWidth, height:36)
-        host.frame = NSRect(x:left+1, y:47, width:width, height:20)
-        rangeLabel.frame = NSRect(x:left+width-rangeWidth, y:3, width:rangeWidth-3, height:15)
-        range.frame = NSRect(x:left+width-rangeWidth, y:19, width:rangeWidth, height:26)
+        let rangeWidth: CGFloat = width < 550 ? 134 : 160
+        let rangeLeft = left + width - rangeWidth
+        rangeLabel.isHidden = range.isHidden || width < 610
+        let reserved = !range.isHidden ? rangeWidth + (rangeLabel.isHidden ? 0 : 65) : (networkCopy.isHidden ? 0 : 185)
+        let headingWidth = max(1,width-reserved-10)
+        heading.font = PanelInk.fittedFont(heading.stringValue, width:headingWidth, size:compact ? 25 : 29,
+                                           minimum:19, mono:false, weight:.bold)
+        heading.frame = NSRect(x:left-1, y:15, width:headingWidth, height:36)
+        host.font = PanelInk.fittedFont(host.stringValue, width:headingWidth-5, size:12.5, minimum:10, mono:false, weight:.regular)
+        host.frame = NSRect(x:left, y:52, width:headingWidth, height:19)
+        rangeLabel.frame = NSRect(x:rangeLeft-66, y:38, width:56, height:18)
+        range.frame = NSRect(x:rangeLeft, y:31, width:rangeWidth, height:31)
 
-        let headerHeight: CGFloat = section == .network ? 112 : 77
-        let tabWidth = min(438,width - (networkRefresh.isHidden ? 0 : 40))
-        networkTabs.frame = NSRect(x:left-2,y:72,width:tabWidth,height:29)
-        networkRefresh.frame = NSRect(x:left+width-32,y:72,width:32,height:28)
-        networkCopy.frame = NSRect(x:left+width-161,y:12,width:161,height:28)
-        let stampWidth = width-tabWidth-48
-        networkTime.frame = NSRect(x:left+tabWidth+4,y:79,width:max(0,stampWidth),height:17)
+        let headerHeight: CGFloat = section == .network ? 126 : 86
+        let tabWidth = min(482,width - (networkRefresh.isHidden ? 0 : 42))
+        networkTabs.frame = NSRect(x:left-2,y:79,width:tabWidth,height:32)
+        networkRefresh.frame = NSRect(x:left+width-34,y:79,width:34,height:31)
+        networkCopy.frame = NSRect(x:left+width-185,y:31,width:185,height:31)
+        let stampWidth = width-tabWidth-58
+        networkTime.frame = NSRect(x:left+tabWidth+6,y:87,width:max(0,stampWidth),height:18)
         networkTime.isHidden = networkRefresh.isHidden || stampWidth < 135
         scroll.frame = NSRect(x:railWidth, y:headerHeight, width:max(1,bounds.width-railWidth), height:max(1,bounds.height-headerHeight))
+        layoutContent(margin: margin)
+        // With traditional scroll bars AppKit may claim or release a gutter
+        // after the document height changes. Reflow once at the settled width.
+        scroll.layoutSubtreeIfNeeded()
+        if abs(canvas.bounds.width - scroll.contentSize.width) >= 1 {
+            layoutContent(margin: margin)
+        }
+    }
+    private func layoutContent(margin: CGFloat) {
         let x = margin
         let w = max(1,scroll.contentSize.width - 2*margin)
         let gap: CGFloat = 12
@@ -329,8 +265,8 @@ private final class DashboardScreen: PanelView {
             return
         }
         let shortMeters = (section == .processes || section == .sensors) && w < 600
-        let meterHeight: CGFloat = shortMeters ? 83 : 96
-        let overviewWrap = section == .overview && w < 785
+        let meterHeight: CGFloat = shortMeters ? 83 : 104
+        let overviewWrap = section == .overview && w < 780
         let otherWrap = section != .overview && !shortMeters && w < 600
         let meters = NSRect(x:x, y:0, width:w, height:meterHeight)
         if section == .overview {
@@ -412,6 +348,7 @@ private final class DashboardScreen: PanelView {
     func chart(_ time: ScopeTimeline, sample: SystemSample, interval: TimeInterval) {
         guard !detailedNetwork else { return }
         for kind in active { plots[kind]?.update(time) }
+        for card in cards where !card.isHidden { card.trend(time) }
         if section == .network {
             let down = time.points.compactMap(\.networkInBytesPerSecond).max()
             let up = time.points.compactMap(\.networkOutBytesPerSecond).max()
@@ -439,52 +376,53 @@ private final class DashboardScreen: PanelView {
     func update(_ s: SystemSample, interval: TimeInterval) {
         let d = s.detail
         rail.update(s.timestamp,interval:interval)
+        guard !detailedNetwork else { return }
         let thermal = d?.thermalState ?? "—", pressure = d?.memoryPressure ?? "—"
         let bytes = PanelValue.bytes, rate = PanelValue.rate, pct = PanelValue.percent
         let power = PanelValue.units(d?.systemPowerWatts," W",1)
         switch section {
         case .overview:
-            cards[0].put("CPU utilization",pct(s.cpuPercent),"1m load  " + (s.loadAverage.first.map { PanelValue.n($0,2) } ?? "—"),s.cpuPercent)
-            let gpuNote = d?.gpuTemperatureCelsius.map { "Hottest  " + PanelValue.units($0," °C",1) } ?? "No temperature"
-            cards[1].put("GPU utilization",pct(s.gpuPercent),gpuNote,s.gpuPercent)
+            cards[0].put("CPU utilization",pct(s.cpuPercent),"1 min load   " + (s.loadAverage.first.map { PanelValue.n($0,2) } ?? "—"),s.cpuPercent, metric: .cpu)
+            let gpuNote = d?.gpuTemperatureCelsius.map { "Peak temp   " + PanelValue.units($0," °C",1) } ?? "Temperature unavailable"
+            cards[1].put("GPU utilization",pct(s.gpuPercent),gpuNote,s.gpuPercent, metric: .gpu)
             memoryCard.update(s.memoryBreakdown)
             networkCard.update(download:s.networkInBytesPerSecond, upload:s.networkOutBytesPerSecond)
             let optional = d?.systemPowerWatts != nil ? ("System power",power) : ("Swap used",bytes(s.swapUsedBytes))
             strip.put([("Memory pressure",pressure),("Thermal state",thermal),optional,("Uptime",PanelValue.uptime(d?.uptimeSeconds))])
         case .compute:
-            cards[0].put("User CPU",pct(d?.cpuUserPercent),"1m load  " + (s.loadAverage.first.map { PanelValue.n($0,2) } ?? "—"),d?.cpuUserPercent)
-            cards[1].put("System CPU",pct(d?.cpuSystemPercent),"5m load  " + (s.loadAverage.dropFirst().first.map { PanelValue.n($0,2) } ?? "—"),d?.cpuSystemPercent)
+            cards[0].put("User CPU",pct(d?.cpuUserPercent),"1 min load   " + (s.loadAverage.first.map { PanelValue.n($0,2) } ?? "—"),d?.cpuUserPercent, metric: .user)
+            cards[1].put("System CPU",pct(d?.cpuSystemPercent),"5 min load   " + (s.loadAverage.dropFirst().first.map { PanelValue.n($0,2) } ?? "—"),d?.cpuSystemPercent, metric: .system)
             memoryCard.update(s.memoryBreakdown)
             core.put(d?.cores ?? [])
             strip.put([("Memory pressure",pressure),("Wired memory",bytes(d?.wiredBytes)),("Compressed",bytes(d?.compressedBytes)),("Swap used",bytes(s.swapUsedBytes))])
         case .io:
             let free = d?.volumeFreeBytes, total = d?.volumeTotalBytes
             let volume = total.flatMap { capacity in free.flatMap { capacity > 0 ? 100*Double($0)/Double(capacity) : nil } }
-            cards[0].put("Startup volume free",bytes(free),"Of "+bytes(total)+" capacity",volume)
-            cards[1].put("Disk read",rate(s.diskReadBytesPerSecond),"Writes  "+rate(s.diskWriteBytesPerSecond))
-            cards[2].put("Network receive",rate(s.networkInBytesPerSecond),"Sends  "+rate(s.networkOutBytesPerSecond))
+            cards[0].put("Startup volume free",bytes(free),"Of "+bytes(total)+" capacity",volume, metric: .volume)
+            cards[1].put("Disk read",rate(s.diskReadBytesPerSecond),"Writes  "+rate(s.diskWriteBytesPerSecond), metric: .read)
+            cards[2].put("Network receive",rate(s.networkInBytesPerSecond),"Sends  "+rate(s.networkOutBytesPerSecond), metric: .receive)
             _ = updateInterfaces(d?.interfaces ?? [])
             strip.put([("Volume capacity",bytes(total)),("Volume free",pct(volume)),("Swap used",bytes(s.swapUsedBytes)),("Interfaces",d.map { String($0.interfaces.count) } ?? "—")])
         case .network:
             let interfaces = d?.interfaces ?? []
             let busiest = updateInterfaces(interfaces)
-            cards[0].put("Download",rate(s.networkInBytesPerSecond),"Received on physical interfaces")
-            cards[1].put("Upload",rate(s.networkOutBytesPerSecond),"Sent on physical interfaces")
+            cards[0].put("Download",rate(s.networkInBytesPerSecond),"All physical interfaces", metric: .receive)
+            cards[1].put("Upload",rate(s.networkOutBytesPerSecond),"All physical interfaces", metric: .send)
             let measured = interfaces.contains { $0.inBytesPerSecond != nil && $0.outBytesPerSecond != nil }
             let activity = busiest.map { rate($0.rate)+" combined" } ?? (measured ? "No measured traffic" : "Waiting for interface rates")
-            cards[2].put("Busiest interface",busiest?.name ?? "—",activity)
+            cards[2].put("Busiest interface",busiest?.name ?? "—",activity, metric: .interface)
         case .sensors:
-            cards[0].put("CPU temperature",PanelValue.units(d?.cpuTemperatureCelsius," °C",1),"Hottest CPU zone")
-            cards[1].put("GPU temperature",PanelValue.units(d?.gpuTemperatureCelsius," °C",1),"Hottest GPU zone")
-            cards[2].put("System power",power,"Sampled every "+PanelValue.n(interval,0)+" s")
+            cards[0].put("CPU temperature",PanelValue.units(d?.cpuTemperatureCelsius," °C",1),"Hottest CPU zone", metric: .cpuTemp)
+            cards[1].put("GPU temperature",PanelValue.units(d?.gpuTemperatureCelsius," °C",1),"Hottest GPU zone", metric: .gpuTemp)
+            cards[2].put("System power",power,"Sampled every "+PanelValue.n(interval,0)+" s", metric: .watts)
             cooling.update(d)
             strip.put([("Thermal state",thermal),("Fan readings",d.map { String($0.fans.count) } ?? "—"),("Thermal interval","30 s"),("Uptime",PanelValue.uptime(d?.uptimeSeconds))])
         case .processes:
             let topCPU = s.processes.filter{$0.cpuPercent != nil}.max{($0.cpuPercent ?? 0) < ($1.cpuPercent ?? 0)}
             let topMem = s.processes.filter{$0.residentBytes != nil}.max{($0.residentBytes ?? 0) < ($1.residentBytes ?? 0)}
-            cards[0].put("Readable processes",s.listedProcessCount > 0 ? String(s.readableProcessCount) : "—","Readable process entries")
-            cards[1].put("Highest CPU",pct(topCPU?.cpuPercent),topCPU?.name ?? "Waiting for scan")
-            cards[2].put("Highest memory",bytes(topMem?.residentBytes),topMem?.name ?? "Waiting for scan")
+            cards[0].put("Readable processes",s.listedProcessCount > 0 ? String(s.readableProcessCount) : "—","Of " + String(s.listedProcessCount) + " listed", metric: .processes)
+            cards[1].put("Highest CPU",pct(topCPU?.cpuPercent),topCPU?.name ?? "Waiting for scan", metric: .topCPU)
+            cards[2].put("Highest memory",bytes(topMem?.residentBytes),topMem?.name ?? "Waiting for scan", metric: .topMemory)
             process.put(s)
         }
     }
@@ -494,7 +432,7 @@ final class DashboardController: NSWindowController {
     private static let minimumSize = NSSize(width:570,height:430)
     private let screen: DashboardScreen
     private let readNetwork: () -> NetworkSnapshot
-    private let networkQueue = DispatchQueue(label:"studio.gauge.connection",qos:.utility)
+    private let networkQueue = DispatchQueue(label:"F1NCH.connection",qos:.utility)
     private var networkTimer: Timer?
     private var closing = false
     private var networkRead: DispatchWorkItem?
@@ -504,15 +442,20 @@ final class DashboardController: NSWindowController {
     private var interval: TimeInterval = 10
     private(set) var currentSection: DashboardSection = .overview
     var onSectionChange: ((DashboardSection)->Void)?
+    var needsChartHistory: Bool { currentSection != .processes && !screen.detailedNetwork }
+    var optionsMenu: NSMenu? {
+        get { screen.rail.optionsMenu }
+        set { screen.rail.optionsMenu = newValue }
+    }
 
     init(machine: String, readNetwork: @escaping () -> NetworkSnapshot = NetworkSnapshot.read,
          networkProbe: NetworkDiagnosing = NetworkProbe(), networkPasteboard: NSPasteboard = .general,
          speedTester: SpeedTesting = InternetSpeedTest(), speedHistory: SpeedTestHistory = SpeedTestHistory()) {
         self.readNetwork = readNetwork
         screen = DashboardScreen(machine:machine,networkProbe:networkProbe,networkPasteboard:networkPasteboard,speedTester:speedTester,speedHistory:speedHistory)
-        let w = NSWindow(contentRect:.init(x:0,y:0,width:1060,height:692),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-        w.title = "Fluxfinch"; w.titleVisibility = .hidden; w.titlebarAppearsTransparent = true
-        w.backgroundColor = PanelInk.page; w.appearance = NSAppearance(named:.aqua)
+        let w = NSWindow(contentRect:.init(x:0,y:0,width:1140,height:744),styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
+        w.title = "F1NCH"; w.titleVisibility = .hidden; w.titlebarAppearsTransparent = true
+        w.backgroundColor = PanelInk.page
         w.contentMinSize = Self.minimumSize; w.isReleasedWhenClosed = false
         super.init(window:w)
         w.contentView = screen
@@ -520,7 +463,14 @@ final class DashboardController: NSWindowController {
         screen.onRange = { [weak self] in self?.updateHistory() }
         screen.onSpeedRunningChange = { [weak self] in self?.networkVisibilityChanged() }
         screen.onRefreshNetwork = { [weak self] in self?.requestNetwork() }
-        screen.onNetworkPage = { [weak self] in self?.updateHistory() }
+        screen.onNetworkPage = { [weak self] in
+            guard let self else { return }
+            if let latest = self.latest {
+                self.screen.update(latest, interval:self.interval)
+                self.updateHistory()
+            }
+            self.onSectionChange?(.network)
+        }
         w.center()
         w.setFrameAutosaveName("StudioGaugeDashboard.v2")
         let notifications = NotificationCenter.default
@@ -604,28 +554,38 @@ final class DashboardController: NSWindowController {
     required init?(coder:NSCoder) { fatalError() }
     func present() {
         closing = false
+        let opening = window?.isVisible != true
         showWindow(nil); NSApp.activate(ignoringOtherApps:true); window?.makeKeyAndOrderFront(nil)
+        // No arbitrary chart is selected until the user clicks or tabs into one.
+        if opening { window?.makeFirstResponder(nil) }
     }
     func showSection(_ section: DashboardSection) {
         guard currentSection != section else { return }
+        window?.makeFirstResponder(nil)
         currentSection = section
         screen.choose(section)
         networkVisibilityChanged()
         if let latest { screen.update(latest,interval:interval); updateHistory() }
         onSectionChange?(section)
     }
+    func showSpeedTest() {
+        showSection(.network)
+        screen.selectSpeedTest()
+    }
     func findProcess() {
         showSection(.processes)
         screen.process.focusSearch()
     }
     func refresh(sample: SystemSample, history: [SystemSample], interval: TimeInterval) {
-        latest = sample; self.history = history; self.interval = interval
+        latest = sample
+        self.history = needsChartHistory ? history : []
+        self.interval = interval
         if self.history.last?.timestamp != sample.timestamp { self.history.append(sample) }
         screen.update(sample,interval:interval)
         updateHistory()
     }
     private func updateHistory() {
-        guard currentSection != .processes, let latest else { return }
+        guard needsChartHistory, let latest else { return }
         let ranges: [TimeInterval] = [600,3600,86400]
         let index = max(0,min(ranges.count-1,screen.range.selectedSegment))
         screen.chart(ScopeTimeline(points:history,end:latest.timestamp,range:ranges[index],interval:interval),

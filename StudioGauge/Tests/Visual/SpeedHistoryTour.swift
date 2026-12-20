@@ -110,7 +110,7 @@ extension Tour {
     }
 
     func targetedSpeedTour() async throws {
-        try await watch("Fluxfinch · open the network workspace", 2.3) { try nav(.network) }
+        try await watch("F1NCH · open the network workspace", 2.3) { try nav(.network) }
         try await watch("Speed Test · start with an empty history", 3.0) { try networkTab(4) }
         try await assertSpeedReady()
         let empty = try historyTable()
@@ -150,6 +150,17 @@ extension Tour {
         let olderChart = try liveChart().accessibilityValue() as? String ?? ""
         try check(olderChart.contains("Completed tests") && olderChart.contains("Download: 2 samples") && olderChart.contains("Upload: 2 samples"),
                   "Saved results use actual completed-test history points rather than a simulated live trace")
+        let chart = try liveChart()
+        let table = try historyTable()
+        try await watch("Use the right arrow to inspect the newer test") {
+            try check(window.makeFirstResponder(chart), "History chart accepts keyboard focus")
+            try key(124, character: "\u{F703}")
+            try check(table.selectedRow == 0, "Right arrow updates the history row")
+        }
+        try await watch("Return to the older result with the left arrow") {
+            try key(123, character: "\u{F702}")
+            try check(table.selectedRow == 1, "Left arrow restores the history row")
+        }
         try await watch("Copy the selected test to a private test clipboard", 1.9) {
             try verifyCopiedResult(download:328.8, upload:65.2)
         }
@@ -182,7 +193,7 @@ extension Tour {
             try networkTab(4)
         }
         try await assertSpeedReady()
-        try await watch("Open history after reopening Fluxfinch", 2.7) {
+        try await watch("Open history after reopening F1NCH", 2.7) {
             try press("History", in:page)
             let table = try historyTable()
             try check(table.numberOfRows == 2, "A new controller loads both tests from disk")

@@ -41,12 +41,12 @@ private enum LoginItem {
     }
 }
 
-final class FluxfinchApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let engine = MonitorEngine()
     private let speedTest = InternetSpeedTest()
     private var dashboard: DashboardController?
     private var tray: TrayController!
-    private let settings = NSMenu(title: "Fluxfinch")
+    private let settings = NSMenu(title: "F1NCH")
     private var latest: SystemSample?
     private var chartPoints: [SystemSample] = []
     private var chartVisible = false
@@ -60,6 +60,7 @@ final class FluxfinchApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        MonitorAppearance.current.apply()
         UserDefaults.standard.set(interval, forKey: "sampleInterval")
         tray = TrayController(settingsMenu: settings) { [weak self] in self?.showDashboard() }
         tray.onSection = { [weak self] section in self?.showSection(section) }
@@ -105,6 +106,7 @@ final class FluxfinchApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func showDashboard() {
         if dashboard == nil {
             let controller = DashboardController(machine: machineDescription(), speedTester: speedTest)
+            controller.optionsMenu = settings
             dashboard = controller
             controller.onSectionChange = { [weak self] _ in self?.visibilityChanged() }
             if let window = controller.window {
@@ -138,7 +140,7 @@ final class FluxfinchApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let dashboard, let w = dashboard.window else { return }
         drawingDashboard = w.isVisible && !w.isMiniaturized && !NSApp.isHidden && w.occlusionState.contains(.visible)
         let showProcesses = drawingDashboard && dashboard.currentSection == .processes
-        let showCharts = drawingDashboard && !showProcesses
+        let showCharts = drawingDashboard && dashboard.needsChartHistory
         engine.setDemand(history: showCharts, processes: showProcesses)
         if showCharts && !chartVisible {
             engine.readHistory { [weak self] points in
@@ -182,11 +184,11 @@ final class FluxfinchApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func makeMainMenu() {
         let bar = NSMenu()
         let appItem = NSMenuItem()
-        let appMenu = NSMenu(title: "Fluxfinch")
-        appMenu.addItem(item("About Fluxfinch", #selector(about)))
+        let appMenu = NSMenu(title: "F1NCH")
+        appMenu.addItem(item("About F1NCH", #selector(about)))
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Hide Fluxfinch", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        appMenu.addItem(withTitle: "Quit Fluxfinch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Hide F1NCH", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Quit F1NCH", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         bar.addItem(appItem)
         let editItem = NSMenuItem()
@@ -207,6 +209,9 @@ final class FluxfinchApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             view.addItem(entry)
         }
         view.addItem(.separator())
+        let speed = item("Show Speed Test", #selector(showSpeedTest), key: "t")
+        speed.keyEquivalentModifierMask = [.command, .shift]
+        view.addItem(speed)
         let panel = item("Show Menu Bar Panel", #selector(showMenuBarPanel), key: "m")
         panel.keyEquivalentModifierMask = [.command, .shift]
         view.addItem(panel)
@@ -230,7 +235,11 @@ final class FluxfinchApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func populate(_ menu: NSMenu) {
         menu.addItem(item("Open Dashboard", #selector(showDashboard)))
-        if menu === settings { menu.addItem(item("Find Process…", #selector(findProcess))) }
+        if menu === settings {
+            menu.addItem(item("Find Process…", #selector(findProcess)))
+            menu.addItem(item("Show Speed Test", #selector(showSpeedTest)))
+            menu.addItem(.separator())
+        }
         menu.addItem(tray.metricsMenuItem())
         let chooser = NSMenuItem(title: "Sample Interval", action: nil, keyEquivalent: "")
         let intervals = NSMenu()
@@ -251,7 +260,7 @@ final class FluxfinchApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Start at Login", #selector(toggleLogin)))
         if menu === settings {
             menu.addItem(.separator())
-            menu.addItem(item("Quit Fluxfinch", #selector(quit), key: "q"))
+            menu.addItem(item("Quit F1NCH", #selector(quit), key: "q"))
         }
     }
 
@@ -290,6 +299,11 @@ final class FluxfinchApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dashboard?.showSection(section)
     }
 
+    @objc private func showSpeedTest() {
+        showDashboard()
+        dashboard?.showSpeedTest()
+    }
+
     @objc private func showMenuBarPanel() { tray.showPanel() }
 
     @objc private func changeInterval(_ sender: NSMenuItem) {
@@ -318,7 +332,7 @@ final class FluxfinchApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showDashboard()
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.commaSeparatedText]
-        panel.nameFieldStringValue = "Fluxfinch History.csv"
+        panel.nameFieldStringValue = "F1NCH History.csv"
         panel.canCreateDirectories = true
         guard let window = dashboard?.window else { return }
         panel.beginSheetModal(for: window) { response in
@@ -357,12 +371,12 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 let networkCommands = ["--network-json", "--check-gateway", "--trace-route", "--speed-test", "--speed-history"]
 let supportedFlags = Set(networkCommands + ["--sample", "--login-status", "--menu-bar-only", "--enable-login", "--help"])
 if let unknown = arguments.first(where: { $0.hasPrefix("--") && !supportedFlags.contains($0) }) {
-    fputs("Unknown Fluxfinch option: \(unknown). See --help.\n", stderr)
+    fputs("Unknown F1NCH option: \(unknown). See --help.\n", stderr)
     exit(2)
 }
 if arguments.contains("--help") {
     print("""
-    Fluxfinch for macOS
+    F1NCH for macOS
       --network-json    Print a passive local connection snapshot.
       --check-gateway   Send four echo requests to the current default gateway.
       --trace-route     Trace the IPv4 path to Cloudflare 1.1.1.1 (up to 12 hops).
@@ -432,7 +446,7 @@ if arguments.contains("--help") {
     print(LoginItem.status)
 } else {
     let app = NSApplication.shared
-    let delegate = FluxfinchApp()
+    let delegate = F1NCHApp()
     app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }
 }
