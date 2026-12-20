@@ -45,3 +45,49 @@ let current = try JSONDecoder().decode(SystemDetail.self, from: JSONEncoder().en
 check(current.hardwareSensors == live.hardwareSensors && current.fans.map(\.maximumRPM) == live.fans.map(\.maximumRPM),
       "Live sensor details and fan limits round-trip")
 print("PASS legacy samples, platform sensor names, units, unsupported readings, HID allowlist, cached thermal refresh and live inventory (\(readings.count) sensors, \(live.fans.count) fans)")
+
+// Closing Sensors must stop inventory work without removing summary fields or
+// resetting baseline counters used by the dashboard, menu and CSV history.
+let ambient = SlowTelemetry()
+var background = SystemDetail(uptimeSeconds: 100)
+ambient.update(uptime: 100, detail: &background, includeSensorInventory: false)
+check(background.hardwareSensors == nil, "Menu-only sampling omits the hardware inventory")
+let preview = ambient.sensorInventory()
+for (group, peak) in [("CPU", background.cpuTemperatureCelsius), ("GPU", background.gpuTemperatureCelsius)] {
+    if let peak {
+        check(preview.contains { $0.group == group && $0.unit == "°C" && $0.value == peak },
+              "Opening Sensors must reuse the sampled \(group) zones for that exact peak")
+    }
+}
+var foreground = SystemDetail(uptimeSeconds: 105)
+ambient.update(uptime: 105, detail: &foreground)
+check(foreground.hardwareSensors == preview, "Opening Sensors fills the current thermal interval immediately")
+check(foreground.cpuTemperatureCelsius == background.cpuTemperatureCelsius &&
+      foreground.gpuTemperatureCelsius == background.gpuTemperatureCelsius &&
+      foreground.thermalState == background.thermalState &&
+      foreground.fans.map(\.rpm) == background.fans.map(\.rpm) &&
+      foreground.volumes?.map(\.availableBytes) == background.volumes?.map(\.availableBytes) &&
+      foreground.batteryPercent == background.batteryPercent,
+      "An inventory preview must not replace cached thermal, fan, storage or battery data")
+ambient.releaseSensorInventory()
+ambient.update(uptime: 110, detail: &foreground, includeSensorInventory: false)
+check(foreground.hardwareSensors == nil, "Closing Sensors drops the inventory on an ordinary tick")
+ambient.update(uptime: 130, detail: &foreground, includeSensorInventory: false)
+check(foreground.hardwareSensors == nil, "New thermal intervals do not reactivate a hidden inventory")
+let reopened = ambient.sensorInventory()
+ambient.update(uptime: 135, detail: &foreground)
+check(foreground.hardwareSensors == reopened, "Reopening uses the new interval")
+ambient.update(uptime: 140, detail: &foreground, includeSensorInventory: false)
+check(foreground.hardwareSensors == nil, "A hidden inventory is dropped even without a separate release call")
+
+let sampler = Sampler()
+let baseline = sampler.sample(includeProcesses: false, includeSensorInventory: false)
+check(baseline.detail?.hardwareSensors == nil && baseline.networkInBytesPerSecond == nil &&
+      baseline.diskReadBytesPerSecond == nil && baseline.cpuPercent == nil,
+      "Menu-only cold start cannot invent readings")
+let immediate = sampler.sensorInventory()
+let next = sampler.sample(includeProcesses: false)
+check(next.detail?.hardwareSensors == immediate && next.processes.isEmpty,
+      "The public sampler populates the inventory on demand without a process scan")
+sampler.releaseSensorInventory()
+print("PASS menu-only telemetry, current-interval inventory preview, release, re-entry and ambient baseline")

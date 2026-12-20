@@ -1,4 +1,4 @@
-# F1NCH 5.0
+# F1NCH 5.1
 
 F1NCH is a native macOS system monitor for Intel and Apple silicon Macs running macOS Ventura 13 or later. Open it to see the dashboard. Closing the dashboard leaves the menu bar monitor running.
 
@@ -10,7 +10,7 @@ Click a readout to open the live panel. Shift-click to jump to its dashboard pag
 
 In the panel, teal and gold bars show user and system CPU time. The memory ring shows the used share of physical RAM. The pressure label reports the state from macOS. Storage bars show volume use alongside the available space. The network graph places upload above the line and download below it on the same scale. The last two sections show hardware temperatures, fan speed, system power and battery information where available.
 
-Select a section to open its dashboard page. **View → Show Menu Bar Panel** (⇧⌘M) opens the panel from the dashboard. Its graphs show up to ten minutes of readings, including saved one-minute averages after a restart.
+Select a section to open its dashboard page. **View → Show Menu Bar Panel** (⇧⌘M) opens the panel from the dashboard. Choose **1m**, **5m** or **10m** to change the CPU, traffic and power graphs together. The panel remembers this choice until you quit. Its peak labels use only the selected time window. After a restart, older points can represent saved one-minute averages.
 
 ## Dashboard
 
@@ -25,7 +25,16 @@ Select a section to open its dashboard page. **View → Show Menu Bar Panel** (�
 
 Use **⌘1** through **⌘5** for Overview, Compute, I/O, Sensors and Processes. **⌘6** opens Network. **⌘F** opens the process search. Click a CPU, GPU or RAM card on Overview to open Compute. The miniature charts on the cards use the most recent three minutes. Hover over a history chart to inspect a time, or click and drag to pin a sample. The arrow keys step through readings. Home and End jump to the first and last samples. Escape clears the pin. Select **10m**, **1h** or **24h** to change the history range. The first reading establishes the baseline for CPU and transfer rates. Opening Processes immediately lists names, PIDs and memory. The next scheduled sample also shows CPU usage.
 
-On smaller windows, navigation collapses to icons and the charts stack vertically. Scroll the content to reach the lower cards and tables.
+### Investigate a spike
+
+1. Choose **Peaks** to see the highest measured value and time for each plotted metric. The **Peak Moments** list on a wide dashboard gives direct access to selected peaks. Dots at the same horizontal position represent the same time.
+2. Pick a peak or drag across a chart. The visible charts line up at that time so you can compare CPU, disk and network activity. The cards above them still show live values. Gaps show missing measurements. A one-minute average can hide a shorter spike.
+3. Click a legend label to isolate its line. On a throughput chart the scale adjusts to that line, making small uploads easier to inspect alongside large downloads. Press **1**, **2** or **3** on a focused chart to toggle the corresponding metric. Click it again to restore the full graph.
+4. Choose **Live** or press Escape to clear a pin. Escape again clears an isolated line.
+
+On smaller windows, the sidebar collapses to icons. The mountain button opens the same peak list. Charts stack vertically and the details scroll.
+
+![Linked inspection at the CPU peak, using sample data](Previews/Peak-Moments.png)
 
 ## Network diagnostics
 
@@ -45,13 +54,13 @@ Agents can read JSON with `--network-json`, `--check-gateway`, `--trace-route`, 
 
 ## Sampling and storage
 
-The default cadence is **10 seconds**. **5 seconds** is the other option. The dashboard, menu-bar readouts and popover share the same collector. Opening a view or changing the chart range reads the available samples. Process enumeration runs only when the Processes page is visible. The app releases its dashboard on close and builds it again on demand.
+Choose **Options → Sample Interval**. The default is **10 seconds**. Choose **5 seconds** for shorter events or **30 seconds · Low power** for fewer updates. The latter applies to the dashboard and menu bar and can miss short spikes. The dashboard, menu-bar readouts and popover share the same collector. Opening a view or changing the chart range reads the available samples. Process enumeration runs only when the Processes page is visible. The app releases its dashboard on close and builds it again on demand.
 
-System power is read from the Mac’s internal sensor on every 5- or 10-second sample. Fan RPM, temperatures, battery, thermal state and mounted local volumes refresh on the first sample at least 30 seconds after the preceding sensor pass. Network mounts, hidden system volumes and duplicate boot-volume entries are excluded. The temperature readings are the hottest reported supported zone in each CPU or GPU group. The wattage is the Mac’s internal estimate of electrical power at the sample time. Measuring the entire setup at the outlet, including external displays and power supply losses, requires a plug-in meter. A dash indicates an unavailable measurement or an initial baseline. Available sensors differ by chip, model and macOS release.
+System power is read from the Mac’s internal sensor on each sample. Fan RPM, temperatures, battery, thermal state and mounted local volumes refresh on the first sample at least 30 seconds after the preceding sensor pass. Network mounts, hidden system volumes and duplicate boot-volume entries are excluded. The temperature readings are the hottest reported supported zone in each CPU or GPU group. The wattage is the Mac’s internal estimate of electrical power at the sample time. Measuring the entire setup at the outlet, including external displays and power supply losses, requires a plug-in meter. A dash indicates an unavailable measurement or an initial baseline. Available sensors differ by chip, model and macOS release.
 
-The Sensors inventory lists the available SMC and built-in HID readings with their hardware identifiers, groups, units and fan limits. Use the search box or group selector to find an individual channel. Supported Macs can report processor zones, storage and power-management temperatures, voltage, current and DC input power. Some models expose only a subset. Detailed sensor lists are live.
+The Sensors inventory lists the available SMC and built-in HID readings with their hardware identifiers, groups, units and fan limits. Use the search box or group selector to find an individual channel. Supported Macs can report processor zones, storage and power-management temperatures, voltage, current and DC input power. Some models expose only a subset. Opening Sensors requests the full inventory immediately. Leaving it releases the inventory. The menu bar and history continue collecting the summary readings.
 
-Recent samples retain roughly ten minutes of detail in memory. SQLite retains up to 24 hours of per-minute aggregates in `~/Library/Application Support/Studio Gauge/history.sqlite3`. History is flushed approximately once a minute and on normal quit. Sleep and stopped sessions create gaps. The stable bundle identifier, preferences domain and storage paths preserve Fluxfinch and Studio Gauge histories. Newly introduced metrics begin at the first supporting observation.
+Recent samples retain roughly ten minutes of detail in memory. SQLite retains up to 24 hours of per-minute aggregates in `~/Library/Application Support/Studio Gauge/history.sqlite3`. Each completed minute is saved on the next tick. A normal quit also saves the partial minute. The app loads older chart data on demand and drops it when the chart closes. Sleep and stopped sessions create gaps. The stable bundle identifier, preferences domain and storage paths preserve Fluxfinch and Studio Gauge histories. Newly introduced metrics begin at the first supporting observation.
 
 **Monitor → Export History…** saves local CSV with UTC timestamps, sample resolution, resource utilization, throughput, memory breakdown, load, temperature, system power and battery percentage where available. Older samples leave newly introduced columns empty. Process names and PIDs are used by the live process view. All monitoring and history storage run locally.
 
@@ -88,6 +97,8 @@ The default build uses a local ad-hoc signature and the hardened runtime. For a 
 A login launch starts in the menu bar. For a manual menu-bar-only launch, quit the existing instance and pass `--menu-bar-only` after `--args`. Click the tray panel's dashboard button or reopen the app from Finder to show the window.
 
 ## Verification
+
+See the [5.1 validation report](Validation.md) and [measurement instructions](Tests/Performance/README.md) for the performance comparison.
 
 The binary can print a ten-second diagnostic sample, including the CPU and memory leaders, or report the macOS login-item status.
 

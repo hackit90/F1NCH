@@ -174,10 +174,10 @@ final class SlowTelemetry {
     private var lastRefresh: Double?
     private var cache = SystemDetail(uptimeSeconds: 0)
     private let sensors = ReadOnlySensors()
-    private lazy var thermalHID = ThermalHIDReader()
+    private var thermalHID: ThermalHIDReader?
 
-    func update(uptime: Double, detail: inout SystemDetail) {
-        let refreshThermals = lastRefresh.map { uptime - $0 >= 30 } ?? true
+    func update(uptime: Double, detail: inout SystemDetail, includeSensorInventory: Bool = true) {
+        let refreshThermals = lastRefresh.map { uptime < $0 || uptime - $0 >= 30 } ?? true
         if refreshThermals {
             lastRefresh = uptime
             cache = SystemDetail(uptimeSeconds: uptime)
@@ -196,14 +196,8 @@ final class SlowTelemetry {
             Self.readPower(into: &cache)
         }
         sensors.read(into: &cache, includeThermals: refreshThermals)
-        if refreshThermals {
-            var inventory = cache.hardwareSensors ?? []
-            let hid = thermalHID.read()
-            // The single NAND HID endpoint and TH0x describe the same onboard flash.
-            let hasSingleNAND = hid.filter { $0.group == "Storage" }.count == 1 && inventory.contains { $0.id == "TH0x" }
-            inventory += hid.filter { !(hasSingleNAND && $0.group == "Storage") }
-            cache.hardwareSensors = inventory
-        }
+        if includeSensorInventory { _ = sensorInventory() }
+        else { releaseSensorInventory() }
         detail.volumeTotalBytes = cache.volumeTotalBytes
         detail.volumeFreeBytes = cache.volumeFreeBytes
         detail.volumes = cache.volumes
@@ -217,6 +211,26 @@ final class SlowTelemetry {
         detail.systemPowerWatts = cache.systemPowerWatts
         detail.fans = cache.fans
         detail.hardwareSensors = cache.hardwareSensors
+    }
+
+    // Called on the sampler queue when Sensors opens. This does not shift the next
+    // scheduled refresh or advance any CPU, disk or network counter baselines.
+    func sensorInventory() -> [HardwareSensorReading] {
+        if let readings = cache.hardwareSensors { return readings }
+        if lastRefresh == nil { sensors.read(into: &cache, includeThermals: true) }
+        if thermalHID == nil { thermalHID = ThermalHIDReader() }
+        var inventory = sensors.inventory()
+        let hid = thermalHID?.read() ?? []
+        // The single NAND HID endpoint and TH0x describe the same onboard flash.
+        let singleNAND = hid.lazy.filter { $0.group == "Storage" }.count == 1 && inventory.contains { $0.id == "TH0x" }
+        for row in hid where !singleNAND || row.group != "Storage" { inventory.append(row) }
+        cache.hardwareSensors = inventory
+        return inventory
+    }
+
+    func releaseSensorInventory() {
+        cache.hardwareSensors = nil
+        thermalHID = nil
     }
 
     private static func localVolumes() -> [VolumeReading] {
@@ -322,81 +336,130 @@ final class ReadOnlySensors {
     private static let isIntel = brand?.hasPrefix("Intel") == true
     private static let processorSensors = SMCSensor.processorCatalog(brand: brand)
 
-    func read(into detail: inout SystemDetail, includeThermals: Bool) {
-        // Power follows the normal sampling tick. A failed read leaves a gap in the trace.
-        detail.systemPowerWatts = nil
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
-        guard service != 0 else { return }
-        defer { IOObjectRelease(service) }
-        var connection: io_connect_t = 0
-        guard IOServiceOpen(service, mach_task_self_, 0, &connection) == KERN_SUCCESS else { return }
-        defer { IOServiceClose(connection) }
+    private var processorValues: [String: Double] = [:]
+    private var connection: io_connect_t = 0
+    private var reconnect = false
 
-        if let watts = number("PSTR", connection: connection), watts > 0 && watts < 2000 {
+    deinit {
+        if connection != 0 { IOServiceClose(connection) }
+    }
+
+    // The sampler is confined to one serial queue. Keep one read-only session,
+    // dropping its key metadata and reopening after transport failure.
+    private func beginBatch() -> Bool {
+        if reconnect {
+            if connection != 0 { IOServiceClose(connection) }
+            connection = 0
+            metadata.removeAll()
+            absent.removeAll()
+            reconnect = false
+        }
+        if connection != 0 { return true }
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+        guard service != 0 else { return false }
+        defer { IOObjectRelease(service) }
+        var opened: io_connect_t = 0
+        guard IOServiceOpen(service, mach_task_self_, 0, &opened) == KERN_SUCCESS, opened != 0 else { return false }
+        connection = opened
+        return true
+    }
+
+    func read(into detail: inout SystemDetail, includeThermals: Bool) {
+        // A failed read leaves a gap, even when the driver had previously worked.
+        detail.systemPowerWatts = nil
+        if includeThermals {
+            processorValues.removeAll(keepingCapacity: true)
+            detail.cpuTemperatureCelsius = nil
+            detail.gpuTemperatureCelsius = nil
+            detail.fans.removeAll()
+        }
+        guard beginBatch() else { return }
+        if let watts = number("PSTR"), watts > 0 && watts < 2000 {
             detail.systemPowerWatts = watts
         }
         guard includeThermals else { return }
-        if let count = number("FNum", connection: connection), count <= 10, count >= 0 {
+        if let count = number("FNum"), count <= 10, count >= 0 {
             for i in 0..<Int(count) {
-                if let rpm = number("F\(i)Ac", connection: connection), (0...15000).contains(rpm) {
-                    let minRPM = number("F\(i)Mn", connection: connection).flatMap { (0...15_000).contains($0) ? $0 : nil }
-                    let maxRPM = number("F\(i)Mx", connection: connection).flatMap { $0 > (minRPM ?? 0) && $0 <= 15_000 ? $0 : nil }
+                if let rpm = number("F\(i)Ac"), (0...15000).contains(rpm) {
+                    let minRPM = number("F\(i)Mn").flatMap { (0...15_000).contains($0) ? $0 : nil }
+                    let maxRPM = number("F\(i)Mx").flatMap { $0 > (minRPM ?? 0) && $0 <= 15_000 ? $0 : nil }
                     detail.fans.append(FanReading(index: i, rpm: rpm, minimumRPM: minRPM, maximumRPM: maxRPM))
                 }
             }
         }
-        var readings = [HardwareSensorReading]()
-        for bank in [Self.processorSensors.cpu, Self.processorSensors.gpu] {
-            let rows: [HardwareSensorReading] = bank.compactMap { sensor in
-                guard let value = number(sensor.key, connection: connection), (10..<150).contains(value) else { return nil }
-                return sensor.reading(value)
-            }
-            // If the entire Apple Silicon bank is parked at exactly 40 °C,
-            // there is no current die measurement to display.
-            guard Self.isIntel || rows.contains(where: { $0.value != 40 }) else { continue }
-            readings += rows
-            if bank.first?.group == "CPU" { detail.cpuTemperatureCelsius = rows.map(\.value).max() }
-            else { detail.gpuTemperatureCelsius = rows.map(\.value).max() }
+        detail.cpuTemperatureCelsius = temperature(Self.processorSensors.cpu)
+        detail.gpuTemperatureCelsius = temperature(Self.processorSensors.gpu)
+    }
+
+    // Aggregate only the zones needed for the continuous history. Retain the raw
+    // values so an inventory opened between ticks agrees with those exact peaks.
+    private func temperature(_ bank: [SMCSensor]) -> Double? {
+        var peak: Double?
+        var valid = Self.isIntel
+        for sensor in bank {
+            guard let value = number(sensor.key), (10..<150).contains(value) else { continue }
+            processorValues[sensor.key] = value
+            if value != 40 { valid = true }
+            peak = max(peak ?? value, value)
         }
-        readings += Self.additionalSensors.compactMap { sensor in
-            number(sensor.key, connection: connection).flatMap(sensor.reading)
+        // An entire Apple silicon bank parked at 40 °C has no live reading.
+        guard valid else {
+            for sensor in bank { processorValues.removeValue(forKey: sensor.key) }
+            return nil
         }
-        detail.hardwareSensors = readings
+        return peak
     }
 
     private static let additionalSensors = SMCSensor.catalog(brand: brand)
 
-    private func number(_ key: String, connection: io_connect_t) -> Double? {
-        // SMCKeyData ABI: key 0, size 28, type 32, result 40, command 42,
-        // payload 48. Only the key-info (9) and value-read (5) requests exist here.
-        let code = key.utf8.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-        func request(command: UInt8, size: UInt32) -> [UInt8]? {
-            var input = [UInt8](repeating: 0, count: 80)
-            input.withUnsafeMutableBytes {
-                $0.storeBytes(of: code, as: UInt32.self)
-                $0.storeBytes(of: size, toByteOffset: 28, as: UInt32.self)
+    func inventory() -> [HardwareSensorReading] {
+        var readings: [HardwareSensorReading] = []
+        readings.reserveCapacity(processorValues.count + Self.additionalSensors.count)
+        for bank in [Self.processorSensors.cpu, Self.processorSensors.gpu] {
+            for sensor in bank {
+                if let row = processorValues[sensor.key].flatMap(sensor.reading) { readings.append(row) }
             }
-            input[42] = command
-            var output = [UInt8](repeating: 0, count: 80)
-            var length = output.count
-            guard IOConnectCallStructMethod(connection, 2, &input, input.count, &output, &length) == KERN_SUCCESS,
-                  length == 80 else { return nil }
-            return output
         }
-        if absent.contains(key) { return nil }
-        if metadata[key] == nil {
-            guard let info = request(command: 9, size: 0) else { return nil }
-            // kSMCKeyNotFound is stable for this built-in controller. Transport
-            // failures and other transient results can be retried on a later pass.
-            if info[40] == 0x84 { absent.insert(key); return nil }
-            guard info[40] == 0 else { return nil }
-            let size = info.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 28, as: UInt32.self) }
-            guard (1...4).contains(size) else { absent.insert(key); return nil }
-            metadata[key] = (size, String(decoding: info[32..<36].reversed(), as: UTF8.self))
+        guard beginBatch() else { return readings }
+        for sensor in Self.additionalSensors {
+            if let row = number(sensor.key).flatMap(sensor.reading) { readings.append(row) }
         }
-        guard let info = metadata[key], let result = request(command: 5, size: info.size), result[40] == 0 else { return nil }
-        return result.withUnsafeBytes { raw in
-            Self.decode(type: info.type, bytes: UnsafeRawBufferPointer(rebasing: raw[48..<(48 + Int(info.size))]))
+        return readings
+    }
+
+    private func number(_ key: String) -> Double? {
+        guard !absent.contains(key) else { return nil }
+        // SMCKeyData ABI: key 0, size 28, type 32, result 40, command 42,
+        // payload 48. Both request and response are fixed 80-byte structures.
+        return withUnsafeTemporaryAllocation(byteCount: 160, alignment: 8) { block in
+            block.initializeMemory(as: UInt8.self, repeating: 0)
+            let input = UnsafeMutableRawBufferPointer(rebasing: block[..<80])
+            let output = UnsafeMutableRawBufferPointer(rebasing: block[80...])
+            let code = key.utf8.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            input.storeBytes(of: code, as: UInt32.self)
+            func request(_ command: UInt8, size: UInt32) -> Bool {
+                input.storeBytes(of: size, toByteOffset: 28, as: UInt32.self)
+                input[42] = command
+                var length = output.count
+                let status = IOConnectCallStructMethod(connection, 2, input.baseAddress, input.count, output.baseAddress, &length)
+                guard status == KERN_SUCCESS, length == output.count else {
+                    reconnect = true
+                    return false
+                }
+                return true
+            }
+            if metadata[key] == nil {
+                guard request(9, size: 0) else { return nil }
+                // Only kSMCKeyNotFound and unsupported sizes are cached as absent.
+                if output[40] == 0x84 { absent.insert(key); return nil }
+                guard output[40] == 0 else { return nil }
+                let size = output.loadUnaligned(fromByteOffset: 28, as: UInt32.self)
+                guard (1...4).contains(size) else { absent.insert(key); return nil }
+                metadata[key] = (size, String(decoding: output[32..<36].reversed(), as: UTF8.self))
+            }
+            guard let info = metadata[key], request(5, size: info.size), output[40] == 0 else { return nil }
+            let bytes = UnsafeRawBufferPointer(rebasing: UnsafeRawBufferPointer(output)[48..<(48 + Int(info.size))])
+            return Self.decode(type: info.type, bytes: bytes)
         }
     }
 
