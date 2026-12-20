@@ -133,6 +133,8 @@ The visual UI test captures the app windows using ScreenCaptureKit, draws the sy
 
 ## References and notices
 
+F1NCH is released under the [MIT License](../LICENSE). Both the app and the disk image include `LICENSE.txt` and `ThirdPartyNotices.txt`.
+
 The dashboard and compact menu-bar readouts draw on iStat Menus and Stats. The menu-bar panel takes its layout cues from the supplied screenshot, the MacStories review and Peyton’s demonstration. The process view uses the system process utility to read services with restricted process counters, an approach also used by macmon. Layout and tabular typography draw on Unslop UI Polish. [iStat Menus](https://bjango.com/mac/istatmenus/) · [MacStories review](https://www.macstories.net/news/istat-menus-6-released/) · [Peyton’s video review](https://www.youtube.com/watch?v=O14so1Hh1P0) · [Stats](https://github.com/exelban/stats) · [macmon](https://github.com/vladkens/macmon) · [Unslop UI Polish](https://github.com/SmolnikovResearch/unslop/blob/main/SKILL.md)
 
 Sensor key mappings reference Stats. The SMC read interface references swift-soc-metrics. The source package and app bundle include both upstream MIT notices in `Resources/ThirdPartyNotices.txt`. [Stats sensor catalog](https://github.com/exelban/stats/blob/78482c84ba461677305cd3a57142a0c12b4e461d/Modules/Sensors/values.swift) · [swift-soc-metrics](https://github.com/GoodOlClint/swift-soc-metrics/tree/7454da9c72d420e602e54fa07aa23885de574961)

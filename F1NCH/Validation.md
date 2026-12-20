@@ -82,4 +82,6 @@ Both arm64 and x86_64 slices declare macOS 13.0 and passed strict signature veri
 
 The local build uses ad-hoc signing and the hardened runtime. It has no Developer ID signature or Apple notarization. Gatekeeper can block a quarantined download.
 
-The SHA-256 digest of `F1NCH-5.1-universal.dmg` is `f748a16825efbc088d05f1a9a39aba1c23316e7714effd30ac61fcfc5c1a3c61`.
+The public disk image was rebuilt from a clean source archive to include the MIT license and third-party notices on the volume and inside the app. The Swift sources match the measured build. The image passed verification and mounted read-only. Both license files matched the repository and both code signatures passed strict verification.
+
+The SHA-256 digest of the public `F1NCH-5.1-universal.dmg` is `c082a37b550b1b1f85aaea3eefa717510bfe4940a33201eb92ab705e80e13071`. The earlier local image used for the benchmarks had digest `f748a16825efbc088d05f1a9a39aba1c23316e7714effd30ac61fcfc5c1a3c61`.

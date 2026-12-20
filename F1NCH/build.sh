@@ -14,6 +14,7 @@ app="$stage/F1NCH.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 cp Resources/F1NCHMark.png Resources/ThirdPartyNotices.txt "$app/Contents/Resources/"
+cp "$source_root/../LICENSE" "$app/Contents/Resources/LICENSE.txt"
 /usr/bin/ditto Skills "$app/Contents/Resources/Skills"
 
 min_os=$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$app/Contents/Info.plist")

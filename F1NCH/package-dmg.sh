@@ -25,6 +25,7 @@ done
 /bin/ln -s /Applications "$payload/Applications"
 /usr/bin/ditto "$app/Contents/Resources/Skills" "$payload/Codex Skills"
 /bin/cp "$source_root/Resources/Install.txt" "$payload/Install.txt"
+/bin/cp "$app/Contents/Resources/LICENSE.txt" "$app/Contents/Resources/ThirdPartyNotices.txt" "$payload/"
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
 image="$stage/F1NCH-$version-universal.dmg"
 /usr/bin/hdiutil create -quiet -fs HFS+ -volname "F1NCH $version" -format UDZO -srcfolder "$payload" "$image"
