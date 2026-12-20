@@ -19,7 +19,7 @@ if args.count == 4, args[1] == "--writer", let index = Int(args[3]) {
 }
 
 let fm = FileManager.default
-let root = fm.temporaryDirectory.appendingPathComponent("Fluxfinch-speed-history-" + UUID().uuidString)
+let root = fm.temporaryDirectory.appendingPathComponent("F1NCH-speed-history-" + UUID().uuidString)
 defer { try? fm.removeItem(at: root) }
 let file = root.appendingPathComponent("sub/speed-tests.json")
 let history = SpeedTestHistory(file: file)

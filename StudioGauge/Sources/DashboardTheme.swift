@@ -5,30 +5,59 @@ enum PanelInk {
         NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255,
                 blue: CGFloat(hex & 255) / 255, alpha: 1)
     }
-    static let page = rgb(0xEFF4F9)
-    static let railBackground = rgb(0x111D30)
-    static let railSelection = rgb(0x203951)
-    static let railLine = rgb(0x26374A)
-    static let navText = rgb(0xBDCDDE)
-    static let white = rgb(0xF8FCFF)
-    static let rail = rgb(0xE1EEF5)
-    static let paper = rgb(0xFFFFFF)
-    static let ink = rgb(0x15283C)
-    static let muted = rgb(0x516376)
-    static let rule = rgb(0xCAD5E1)
-    static let plot = rgb(0x15283B)
-    static let grid = rgb(0x334B60)
-    static let axis = rgb(0xB7CBDA)
-    static let amber = rgb(0xFFC06A)
-    static let cyan = rgb(0x55E3ED)
-    static let blue = rgb(0xACB7FF)
-    static let orangeInk = rgb(0xAC5816)
+    // Only the navigation rail and chart surfaces have a fixed dark background.
+    // Text on cards and in tables always resolves against the view's appearance.
+    static func adaptive(_ light: UInt32, _ dark: UInt32,
+                         contrast: (UInt32, UInt32)? = nil) -> NSColor {
+        let day = rgb(light), night = rgb(dark)
+        let stronger = contrast.map { (rgb($0.0), rgb($0.1)) }
+        return NSColor(name: nil) { appearance in
+            let mode = appearance.bestMatch(from: [.aqua, .darkAqua,
+                                                    .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])
+            switch mode {
+            case .accessibilityHighContrastAqua: return stronger?.0 ?? day
+            case .accessibilityHighContrastDarkAqua: return stronger?.1 ?? night
+            case .darkAqua: return night
+            default: return day
+            }
+        }
+    }
+    static let page   = adaptive(0xF1F5F7, 0x0C131C)
+    static let paper  = adaptive(0xFFFFFF, 0x182330)
+    static let inset  = adaptive(0xEDF3F6, 0x223243)
+    static let ink    = adaptive(0x102334, 0xF3F8FC, contrast: (0x000000, 0xFFFFFF))
+    static let muted  = adaptive(0x4E6273, 0xB4C5D5, contrast: (0x243B50, 0xE1ECF7))
+    static let rule   = adaptive(0xD3DFE6, 0x35495D, contrast: (0x667D8B, 0x899EAE))
+    static let accent = adaptive(0x006D68, 0x58E1CD)
+    static let warm   = adaptive(0x974808, 0xFFB966)
+    static let violet = adaptive(0x5644B1, 0xB4AAFF)
+    static let danger = adaptive(0xAF2D42, 0xFF92A3)
+    static let control = rgb(0x006D68)
+    static let railBackground = rgb(0x0C1A28)
+    static let railSelection = rgb(0x47DBCB)
+    static let railHover = rgb(0x30475B)
+    static let railLine = rgb(0x25394A)
+    static let navText = rgb(0xB6C9D9)
+    static let white = rgb(0xF7FCFF)
+    static let plot = rgb(0x112334)
+    static let grid = adaptive(0x30475B, 0x30475B, contrast: (0x607C92, 0x607C92))
+    static let axis = rgb(0xB0C6D8)
+    static let amber = rgb(0xFFBA59)
+    static let cyan = rgb(0x4BE5D1)
+    static let blue = rgb(0xB2AAFF)
 
     static func displayFont(size: CGFloat, weight: NSFont.Weight = .semibold) -> NSFont {
         let system = NSFont.systemFont(ofSize:size,weight:weight)
         return system.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor:$0,size:size) } ?? system
     }
-    static let brandMark = Bundle.main.url(forResource:"FluxfinchMark",withExtension:"png").flatMap { NSImage(contentsOf:$0) }
+    static func wordmark(size: CGFloat, text: NSColor, digit: NSColor) -> NSAttributedString {
+        let wordmark = NSMutableAttributedString(string: "F1NCH", attributes: [
+            .font: displayFont(size: size, weight: .heavy), .kern: size * 0.055, .foregroundColor: text
+        ])
+        wordmark.addAttribute(.foregroundColor, value: digit, range: NSRange(location: 1, length: 1))
+        return wordmark
+    }
+    static let brandMark = Bundle.main.url(forResource:"F1NCHMark",withExtension:"png").flatMap { NSImage(contentsOf:$0) }
     static func drawBrand(in box: NSRect) {
         if let brandMark {
             brandMark.draw(in:box,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
@@ -89,6 +118,7 @@ enum PanelValue {
     static let numberLocale = Locale(identifier: "en_US_POSIX")
     static let clock: DateFormatter = formatter("HH:mm:ss")
     static let shortClock: DateFormatter = formatter("HH:mm")
+    static let shortDate: DateFormatter = formatter("d MMM")
     static let date: DateFormatter = formatter("EEE, d MMM yyyy")
     static func formatter(_ pattern: String) -> DateFormatter {
         let f = DateFormatter()
@@ -152,14 +182,27 @@ extension SystemDetail {
 
 class PanelView: NSView {
     override var isFlipped: Bool { true }
+    private let surface: NSColor
     init(_ color: NSColor = .clear, border: Bool = false, corners: CGFloat = 0) {
+        surface = color
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = color.cgColor
         layer?.cornerRadius = corners
-        if border {
-            layer?.borderColor = PanelInk.rule.cgColor
-            layer?.borderWidth = 1
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = border ? 1 : 0
+        refreshColors()
+    }
+
+    // CALayer keeps a concrete CGColor, so resolve it again on every theme change.
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshColors()
+        needsDisplay = true
+    }
+    private func refreshColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = surface.cgColor
+            if layer?.borderWidth != 0 { layer?.borderColor = PanelInk.rule.cgColor }
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -180,8 +223,9 @@ final class PanelSelector: NSSegmentedControl {
         super.init(frame: .zero)
         segmentCount = names.count
         self.trackingMode = .selectOne
-        segmentStyle = .smallSquare
-        font = .monospacedSystemFont(ofSize: 11, weight: .semibold)
+        segmentStyle = .rounded
+        selectedSegmentBezelColor = PanelInk.control
+        font = .systemFont(ofSize: 12, weight: .semibold)
         for (i, name) in names.enumerated() { setLabel(name, forSegment: i) }
         selectedSegment = 0
         setAccessibilityLabel(label)

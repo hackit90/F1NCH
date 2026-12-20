@@ -56,7 +56,7 @@ struct VisualFixture {
                 detail.systemPowerWatts = nil
                 detail.hardwareSensors = nil
             }
-            for (i, name) in ["WindowServer", "Safari", "Finder", "Preview", "Fluxfinch", "Mail", "Dock", "Notes", "Terminal"].enumerated() {
+            for (i, name) in ["WindowServer", "Safari", "Finder", "Preview", "F1NCH", "Mail", "Dock", "Notes", "Terminal"].enumerated() {
                 let memory = UInt64(((i + 3) * 27) % 160 + 45) * 1_048_576
                 processes.append(ProcessSample(pid: Int32(420 + i), name: name, cpuPercent: (cpu * 0.8) / Double(i + 1), residentBytes: memory))
             }

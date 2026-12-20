@@ -2,13 +2,13 @@ import AppKit
 
 extension Tour {
     func verifyBranding() throws {
-        try check(window.title == "Fluxfinch", "Dashboard window has the Fluxfinch name")
+        try check(window.title == "F1NCH", "Dashboard window has the F1NCH name")
         let labels = descendants(page).compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor }
-        try check(labels.contains { $0.stringValue == "Fluxfinch" }, "Full-width sidebar displays the Fluxfinch name")
-        try check(Bundle.main.url(forResource: "Fluxfinch", withExtension: "icns") != nil, "Production icon is installed in the test bundle")
-        guard let mark = Bundle.main.url(forResource: "FluxfinchMark", withExtension: "png"),
+        try check(labels.contains { $0.stringValue == "F1NCH" }, "Full-width sidebar displays the F1NCH name")
+        try check(Bundle.main.url(forResource: "F1NCH", withExtension: "icns") != nil, "Production icon is installed in the test bundle")
+        guard let mark = Bundle.main.url(forResource: "F1NCHMark", withExtension: "png"),
               let image = NSImage(contentsOf: mark), image.isValid else {
-            throw VisualFailure("Fluxfinch artwork missing from the test bundle")
+            throw VisualFailure("F1NCH artwork missing from the test bundle")
         }
     }
 

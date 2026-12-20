@@ -1,22 +1,7 @@
 import AppKit
 
 private enum TrayPalette {
-    static let background = PanelInk.railBackground
-    static let panel = PanelInk.plot
-    static let highlighted = PanelInk.railSelection
-    static let border = PanelInk.grid
-    static let track = PanelInk.rgb(0x415B72)
-    static let text = PanelInk.paper
-    static let soft = PanelInk.axis
-    static let user = PanelInk.amber
-    static let system = PanelInk.blue
-    static let normal = PanelInk.cyan
-    static let amber = PanelInk.amber
-    static let critical = PanelInk.rgb(0xFF9D88)
-    static let usedRAM = PanelInk.cyan
-    static let remainingRAM = PanelInk.rgb(0x486279)
-
-    static func text(_ string: String, _ r: NSRect, size: CGFloat, color: NSColor = text,
+    static func text(_ string: String, _ r: NSRect, size: CGFloat, color: NSColor = PanelInk.ink,
                      weight: NSFont.Weight = .regular, align: NSTextAlignment = .left, numeric: Bool = false) {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = align
@@ -24,16 +9,34 @@ private enum TrayPalette {
         let font = numeric ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight)
         (string as NSString).draw(in: r, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
     }
+    static func symbol(_ name: String, at center: NSPoint, color: NSColor, size: CGFloat = 13) {
+        let config = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold)
+            .applying(.init(paletteColors: [color]))
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
+        let scale = min(1, (size + 4) / max(image.size.width, image.size.height))
+        let width = image.size.width * scale, height = image.size.height * scale
+        image.draw(in: .init(x: center.x - width / 2, y: center.y - height / 2, width: width, height: height),
+                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+    static func meter(_ frame: NSRect, percent: Double?, color: NSColor) {
+        guard let percent else { return }
+        let track = NSBezierPath(roundedRect: frame, xRadius: frame.height / 2, yRadius: frame.height / 2)
+        PanelInk.rule.setFill()
+        track.fill()
+        NSGraphicsContext.saveGraphicsState()
+        track.addClip()
+        color.setFill()
+        NSRect(x: frame.minX, y: frame.minY, width: frame.width * min(100, max(0, percent)) / 100, height: frame.height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
     static func circle(_ center: NSPoint, diameter: CGFloat, color: NSColor) {
         color.setFill()
         NSBezierPath(ovalIn: NSRect(x: center.x-diameter/2, y: center.y-diameter/2, width: diameter, height: diameter)).fill()
     }
-    static func ring(_ center: NSPoint, radius: CGFloat, from: CGFloat = 0, to: CGFloat = 1,
-                     width: CGFloat, color: NSColor) {
-        let a = max(0, min(1, from)), b = max(0, min(1, to))
-        guard b > a else { return }
+    static func ring(_ center: NSPoint, radius: CGFloat, to: CGFloat = 1, width: CGFloat, color: NSColor) {
+        guard to > 0 else { return }
         let path = NSBezierPath()
-        path.appendArc(withCenter:center, radius:radius, startAngle:-90+a*360, endAngle:-90+b*360, clockwise:false)
+        path.appendArc(withCenter:center, radius:radius, startAngle:-90, endAngle:-90+min(1,to)*360, clockwise:false)
         path.lineWidth = width; path.lineCapStyle = .butt
         color.setStroke(); path.stroke()
     }
@@ -109,8 +112,11 @@ struct PanelSample {
         self.interval = interval
         self.powerTrend = PanelPowerTrend(points, interval: interval)
         self.point = sample.map(TrayPoint.init)
-        let duration = max(0, (points.last?.date ?? Date()).timeIntervalSince(points.first?.date ?? Date()))
-        span = duration >= 1 ? TrayFormat.duration(duration) : "Now"
+        if let start = points.first, let end = points.last, end.date > start.date {
+            span = TrayFormat.duration(end.date.timeIntervalSince(start.date))
+        } else {
+            span = sample != nil ? "Now" : (points.isEmpty ? "" : "Saved")
+        }
         bars = Self.columns(points, interval:interval)
         if let volumes = sample?.detail?.volumes, !volumes.isEmpty {
             disks = volumes.map { DiskLine(name:$0.name, free:$0.availableBytes, total:$0.totalBytes) }
@@ -212,7 +218,7 @@ private final class ModuleButton: NSButton {
         addCursorRect(visibleRect, cursor: .pointingHand)
     }
     override var focusRingMaskBounds: NSRect { bounds.insetBy(dx:2,dy:2) }
-    override func drawFocusRingMask() { NSBezierPath(roundedRect:focusRingMaskBounds,xRadius:5,yRadius:5).fill() }
+    override func drawFocusRingMask() { NSBezierPath(roundedRect:focusRingMaskBounds,xRadius:13,yRadius:13).fill() }
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
         if accepted { scrollToVisible(bounds) }
@@ -243,7 +249,7 @@ private final class ModuleButton: NSButton {
             detail = "Upload \(TrayFormat.rate(value.point?.send)), download \(TrayFormat.rate(value.point?.receive)). Both directions share a scale and show their own peak per column."
         case .sensors:
             label = "Thermal sensors"
-            detail = "CPU \(PanelValue.units(d?.cpuTemperatureCelsius," °C",1)), GPU \(PanelValue.units(d?.gpuTemperatureCelsius," °C",1)). " +
+            detail = "Thermal state " + (d?.thermalState ?? "unavailable") + ". CPU \(PanelValue.units(d?.cpuTemperatureCelsius," °C",1)), GPU \(PanelValue.units(d?.gpuTemperatureCelsius," °C",1)). " +
                 (d?.fans ?? []).map { "Fan \($0.index+1) \(PanelValue.units($0.rpm," RPM"))." }.joined(separator:" ")
         case .power:
             label = "Power"
@@ -269,11 +275,21 @@ private final class ModuleButton: NSButton {
         }
         needsDisplay = true
     }
+    private var plot: Bool { module == .cpu || module == .network }
+    private var ink: NSColor { plot ? PanelInk.white : PanelInk.ink }
+    private var secondary: NSColor { plot ? PanelInk.axis : PanelInk.muted }
+    private var accent: NSColor { plot ? PanelInk.cyan : PanelInk.accent }
+    private var contentWidth: CGFloat { bounds.width - 28 }
+
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), xRadius: 8, yRadius: 8)
-        (isHighlighted || pointerInside ? TrayPalette.highlighted : TrayPalette.panel).setFill()
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), xRadius: 14, yRadius: 14)
+        (plot ? PanelInk.plot : PanelInk.paper).setFill()
         path.fill()
-        (pointerInside ? TrayPalette.normal.withAlphaComponent(0.65) : TrayPalette.border).setStroke()
+        if isHighlighted || pointerInside {
+            accent.withAlphaComponent(isHighlighted ? 0.15 : 0.06).setFill()
+            path.fill()
+        }
+        (pointerInside || isHighlighted ? accent : (plot ? PanelInk.grid : PanelInk.rule)).setStroke()
         path.lineWidth = 1
         path.stroke()
         switch module {
@@ -285,190 +301,194 @@ private final class ModuleButton: NSButton {
         case .power: drawPower()
         }
     }
-    private func header(_ title: String, trailing: String = "") {
-        let margin: CGFloat = 12
-        let gap: CGFloat = trailing.isEmpty ? 0 : 8
-        let available = max(0, bounds.width - margin * 2 - gap)
-        let trailingFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        let measured = ceil((trailing as NSString).size(withAttributes: [.font: trailingFont]).width) + 1
-        let tail = trailing.isEmpty ? 0 : min(available * 0.55, measured)
-        TrayPalette.text(title, .init(x: margin, y: 8, width: available - tail, height: 18),
-                         size: 12, color: TrayPalette.text, weight: .semibold)
-        if tail > 0 {
-            TrayPalette.text(trailing, .init(x: bounds.width - margin - tail, y: 8, width: tail, height: 18),
-                             size: 12, color: TrayPalette.soft, weight: .semibold, align: .right, numeric: true)
+
+    private func header(_ title: String, symbol: String, trailing: String = "", tone: NSColor? = nil) {
+        TrayPalette.symbol(symbol, at: .init(x: 21, y: 18), color: accent)
+        TrayPalette.text(title, .init(x: 35, y: 9, width: 118, height: 19), size: 13.5, color: ink, weight: .semibold)
+        TrayPalette.text(trailing, .init(x: 155, y: 10, width: bounds.width - 185, height: 18),
+                         size: 12, color: tone ?? secondary, weight: .medium, align: .right, numeric: true)
+        TrayPalette.symbol("chevron.right", at: .init(x: bounds.maxX - 17, y: 18),
+                           color: pointerInside ? accent : secondary, size: 10)
+    }
+
+    private func bars(in area: NSRect, body: (PanelBar, CGFloat, CGFloat) -> Void) {
+        let width = area.width / CGFloat(reading.bars.count)
+        for (i, point) in reading.bars.enumerated() {
+            body(point, area.minX + CGFloat(i) * width, max(1, width - 1.1))
         }
     }
-    private func bars(in area: NSRect, body: (PanelBar,CGFloat,CGFloat)->Void) {
-        let width = area.width/CGFloat(reading.bars.count)
-        for (i,p) in reading.bars.enumerated() {
-            body(p, area.minX+CGFloat(i)*width, max(1,width-1))
-        }
-    }
+
     private func drawCPU() {
-        let d = reading.sample?.detail
-        var summary = TrayFormat.percent(reading.point?.cpu,precise:true)
-        if let t = d?.cpuTemperatureCelsius { summary += "  ·  " + PanelValue.units(t," °C") }
-        header(reading.span == "Now" ? "CPU" : "CPU · "+reading.span,trailing:summary)
-        let a = NSRect(x:11,y:29,width:bounds.width-22,height:bounds.height-55)
-        TrayPalette.track.withAlphaComponent(0.5).setFill()
-        NSRect(x:a.minX,y:a.maxY,width:a.width,height:0.7).fill()
+        let detail = reading.sample?.detail
+        header("CPU", symbol: TrayMetric.cpu.symbol, trailing: reading.span)
+        let y = bounds.maxY - 24
+        let area = NSRect(x: 104, y: 33, width: bounds.width - 118, height: y - 40)
+        TrayPalette.text(TrayFormat.percent(reading.point?.cpu, precise: true),
+                         .init(x: 14, y: area.midY - 15, width: 87, height: 30),
+                         size: 22, color: ink, weight: .semibold, numeric: true)
+        PanelInk.grid.setFill()
+        NSRect(x: area.minX, y: area.maxY, width: area.width, height: 1).fill()
         let user = NSBezierPath(), system = NSBezierPath(), total = NSBezierPath()
         var any = false
-        bars(in:a) { bar,x,width in
+        bars(in: area) { bar, x, width in
             guard let point = bar.cpu else { return }
+            any = true
             if let u = point.cpuUser, let s = point.cpuSystem {
-                any = true
-                let uH = min(100,max(0,u))*a.height/100
-                let sH = min(100-max(0,min(100,u)),max(0,s))*a.height/100
-                user.appendRect(.init(x:x,y:a.maxY-uH,width:width,height:uH))
-                system.appendRect(.init(x:x,y:a.maxY-uH-sH,width:width,height:sH))
+                let uH = min(100, max(0, u)) * area.height / 100
+                let sH = min(area.height - uH, max(0, s) * area.height / 100)
+                user.appendRect(.init(x: x, y: area.maxY - uH, width: width, height: uH))
+                system.appendRect(.init(x: x, y: area.maxY - uH - sH, width: width, height: sH))
             } else if let v = point.cpu {
-                any = true
-                let h = min(100,max(0,v))*a.height/100
-                total.appendRect(.init(x:x,y:a.maxY-h,width:width,height:h))
+                let h = min(100, max(0, v)) * area.height / 100
+                total.appendRect(.init(x: x, y: area.maxY - h, width: width, height: h))
             }
         }
-        TrayPalette.soft.withAlphaComponent(0.60).setFill(); total.fill()
-        TrayPalette.user.setFill(); user.fill()
-        TrayPalette.system.setFill(); system.fill()
-        if !any { TrayPalette.text("Awaiting sample",a,size:11,color:TrayPalette.soft,align:.center) }
-        let y = bounds.height-19, half = (bounds.width-22)/2
-        for (i,item) in [("User",d?.cpuUserPercent,TrayPalette.user),("System",d?.cpuSystemPercent,TrayPalette.system)].enumerated() {
-            let x = 11+CGFloat(i)*half
-            TrayPalette.circle(.init(x:x+4,y:y+6),diameter:6,color:item.2)
-            TrayPalette.text(item.0,.init(x:x+11,y:y-1,width:half-55,height:17),size:11,color:TrayPalette.soft)
-            TrayPalette.text(TrayFormat.percent(item.1,precise:true),.init(x:x+half-59,y:y-1,width:53,height:17),size:11.5,weight:.semibold,align:.right,numeric:true)
+        secondary.setFill(); total.fill()
+        PanelInk.cyan.setFill(); user.fill()
+        PanelInk.amber.setFill(); system.fill()
+        if !any { TrayPalette.text("Waiting for CPU data", area, size: 11.5, color: secondary, align: .center) }
+        let half = (contentWidth - 24) / 2
+        for (index, item) in [("User", detail?.cpuUserPercent, PanelInk.cyan),
+                              ("System", detail?.cpuSystemPercent, PanelInk.amber)].enumerated() {
+            let x = 14 + CGFloat(index) * (half + 24)
+            TrayPalette.circle(.init(x: x + 4, y: y + 7), diameter: 7, color: item.2)
+            TrayPalette.text(item.0, .init(x: x + 13, y: y - 1, width: half - 73, height: 17),
+                             size: 12, color: secondary)
+            TrayPalette.text(TrayFormat.percent(item.1, precise: true), .init(x: x + half - 60, y: y - 1, width: 60, height: 17),
+                             size: 12, color: ink, weight: .semibold, align: .right, numeric: true)
         }
     }
+
     private func drawMemory() {
-        let legendHeight: CGFloat = 34
-        let cy = (bounds.height-legendHeight-4)/2
-        let r = min(38, cy-9)
-        let left = NSPoint(x:bounds.width*0.265, y:cy)
-        let right = NSPoint(x:bounds.width*0.735, y:cy)
-        // The pressure scale is a categorical dial. Three separate arcs indicate the
-        // three macOS states, with only the current state illuminated.
-        let level = reading.pressureLevel
-        let colors = [TrayPalette.normal,TrayPalette.amber,TrayPalette.critical]
-        for i in 0..<3 {
-            TrayPalette.ring(left,radius:r,from:CGFloat(i)/3+0.011,to:CGFloat(i+1)/3-0.011,width:4.6,color:level == i ? colors[i] : TrayPalette.track)
-        }
-        let pressure = reading.pressure ?? "—"
-        TrayPalette.text(pressure,.init(x:left.x-r-8,y:cy-15,width:r*2+16,height:25),size:pressure.count>6 || r<33 ? 14.5 : 17,weight:.semibold,align:.center)
-        TrayPalette.text("Pressure",.init(x:left.x-r,y:cy+6,width:r*2,height:14),size:10.5,color:TrayPalette.soft,align:.center)
+        let tone = reading.pressureLevel.map { [PanelInk.accent, PanelInk.warm, PanelInk.danger][$0] }
+        header("Memory", symbol: TrayMetric.ram.symbol, trailing: "Pressure · " + (reading.pressure ?? "—"), tone: tone)
+        let center = NSPoint(x: 48, y: 32 + (bounds.height - 42) / 2)
+        let radius = min(30, (bounds.height - 48) / 2)
         let ram = reading.sample?.memoryBreakdown
-        let sliceWidth: CGFloat = r < 34 ? 6.5 : 8
+        // A thin outline distinguishes an unknown reading from an empty meter.
+        TrayPalette.ring(center, radius: radius, width: ram == nil ? 1.5 : 6, color: PanelInk.rule)
         if let ram {
-            TrayPalette.ring(right, radius:r, width:sliceWidth, color:TrayPalette.remainingRAM)
-            TrayPalette.ring(right, radius:r, to:ram.fraction, width:sliceWidth, color:TrayPalette.usedRAM)
-        } else {
-            // A thin outline distinguishes unknown memory from a known empty/full pie.
-            TrayPalette.ring(right, radius:r, width:1.5, color:TrayPalette.track)
+            TrayPalette.ring(center, radius: radius, to: ram.fraction, width: 6, color: PanelInk.warm)
         }
-        TrayPalette.text(TrayFormat.percent(reading.memory, precise:true),.init(x:right.x-r-4,y:cy-17,width:r*2+8,height:27),size:r < 34 ? 17 : 20,weight:.semibold,align:.center,numeric:true)
-        TrayPalette.text("RAM used",.init(x:right.x-r,y:cy+6,width:r*2,height:14),size:10,color:TrayPalette.soft,align:.center)
-        let capacity = reading.sample?.memoryTotalBytes
-        let knownCapacity = capacity.flatMap { $0 > 0 ? $0 : nil }
-        let usedText = PanelValue.bytes(ram?.used) + " of " + PanelValue.bytes(knownCapacity)
-        let legend = [("Used", usedText, TrayPalette.usedRAM), ("Remaining", PanelValue.bytes(ram?.remaining), TrayPalette.remainingRAM)]
-        for (i, item) in legend.enumerated() {
-            let y = bounds.height - legendHeight - 3 + CGFloat(i)*16
-            TrayPalette.circle(.init(x:15,y:y+7),diameter:7,color:item.2)
-            TrayPalette.text(item.0,.init(x:25,y:y,width:80,height:16),size:11,color:TrayPalette.soft)
-            TrayPalette.text(item.1,.init(x:104,y:y,width:bounds.width-115,height:17),size:11.5,weight:.medium,align:.right,numeric:true)
+        TrayPalette.text(TrayFormat.percent(reading.memory), .init(x: 22, y: center.y - 11, width: 52, height: 22),
+                         size: 16, weight: .semibold, align: .center, numeric: true)
+        let total = (reading.sample?.memoryTotalBytes).flatMap { $0 > 0 ? $0 : nil }
+        let rows = [("Used", ram?.used), ("Remaining", ram?.remaining), ("Physical RAM", total)]
+        for (index, row) in rows.enumerated() {
+            let y = center.y - 8 + CGFloat(index - 1) * 19
+            TrayPalette.text(row.0, .init(x: 99, y: y, width: 95, height: 18), size: 12, color: secondary)
+            TrayPalette.text(PanelValue.bytes(row.1), .init(x: 195, y: y, width: bounds.width - 209, height: 18),
+                             size: 12.5, weight: .semibold, align: .right, numeric: true)
         }
     }
+
     private func drawStorage() {
-        header("Storage",trailing:reading.disks.isEmpty ? "" : (reading.disks.count == 1 ? "1 volume" : "\(reading.disks.count) volumes"))
-        if reading.disks.isEmpty {
-            TrayPalette.text("No volume readings",.init(x:12,y:31,width:bounds.width-24,height:20),size:12,color:TrayPalette.soft)
+        let count = reading.disks.count
+        header("Storage", symbol: TrayMetric.disk.symbol, trailing: count == 0 ? "" : (count == 1 ? "1 volume" : "\(count) volumes"))
+        if count == 0 {
+            TrayPalette.text("No volume readings", .init(x: 14, y: 34, width: contentWidth, height: 20), size: 12, color: secondary)
             return
         }
-        let row = (bounds.height-29)/CGFloat(reading.disks.count)
-        for (i,disk) in reading.disks.enumerated() {
-            let y = CGFloat(i)*row+25, center = NSPoint(x:25,y:y+row/2)
-            TrayPalette.ring(center,radius:12.5,width:2,color:TrayPalette.track)
-            if let used = disk.used { TrayPalette.ring(center,radius:12.5,to:used/100,width:2.3,color:TrayPalette.user) }
-            TrayPalette.text(disk.used.map { PanelValue.n($0,0)+"%" } ?? "—",.init(x:11,y:center.y-6.5,width:28,height:15),size:9,weight:.semibold,align:.center,numeric:true)
-            TrayPalette.text(disk.name,.init(x:48,y:center.y-15,width:bounds.width-61,height:18),size:12.5,weight:.semibold)
-            TrayPalette.text(PanelValue.bytes(disk.free)+" available",.init(x:48,y:center.y+1,width:bounds.width-61,height:16),size:11.5,color:TrayPalette.soft,numeric:true)
+        let rowHeight = (bounds.height - 35) / CGFloat(count)
+        for (i, disk) in reading.disks.enumerated() {
+            let y = CGFloat(i) * rowHeight + 32
+            TrayPalette.text(disk.name, .init(x: 14, y: y, width: contentWidth - 150, height: 18), size: 12.5, weight: .medium)
+            TrayPalette.text(PanelValue.bytes(disk.free) + " available",
+                             .init(x: bounds.maxX - 159, y: y, width: 145, height: 18),
+                             size: 12, color: secondary, align: .right, numeric: true)
+            TrayPalette.text(TrayFormat.percent(disk.used) + " used",
+                             .init(x: bounds.maxX - 94, y: y + 18, width: 80, height: 17),
+                             size: 11.5, color: secondary, align: .right, numeric: true)
+            TrayPalette.meter(.init(x: 14, y: y + 23, width: contentWidth - 85, height: 5),
+                              percent: disk.used, color: PanelInk.violet)
         }
     }
+
     private func drawNetwork() {
-        let w = bounds.width, half = w/2
-        for (i,entry) in [("Upload",reading.point?.send,TrayPalette.normal),("Download",reading.point?.receive,TrayPalette.user)].enumerated() {
-            let cx = half*(CGFloat(i)+0.5)
-            TrayPalette.text(TrayFormat.rate(entry.1),.init(x:half*CGFloat(i)+4,y:7,width:half-8,height:25),size:18,weight:.medium,align:.center,numeric:true)
-            let advance: CGFloat = i == 0 ? 30 : 38
-            TrayPalette.circle(.init(x:cx-advance+4,y:39),diameter:6,color:entry.2)
-            TrayPalette.text(entry.0,.init(x:cx-advance+11,y:32,width:80,height:16),size:11,color:TrayPalette.soft)
+        header("Network", symbol: TrayMetric.network.symbol, trailing: reading.span)
+        let entries = [("↓ Download", reading.point?.receive, PanelInk.cyan),
+                       ("↑ Upload", reading.point?.send, PanelInk.amber)]
+        for (i, entry) in entries.enumerated() {
+            let x = 14 + CGFloat(i) * (contentWidth / 2 + 8)
+            TrayPalette.text(entry.0, .init(x: x, y: 31, width: contentWidth / 2 - 8, height: 17),
+                             size: 11.5, color: entry.2, weight: .semibold)
+            TrayPalette.text(TrayFormat.rate(entry.1), .init(x: x, y: 46, width: contentWidth / 2 - 8, height: 24),
+                             size: 17, color: ink, weight: .semibold, numeric: true)
         }
-        let a = NSRect(x:11,y:51,width:w-22,height:bounds.height-61)
-        let peak = max(1,reading.bars.reduce(0.0) { max($0,$1.download ?? 0,$1.upload ?? 0) })
+        let area = NSRect(x: 14, y: 72, width: contentWidth, height: bounds.height - 82)
+        let peak = max(1, reading.bars.reduce(0.0) { max($0, $1.download ?? 0, $1.upload ?? 0) })
         let up = NSBezierPath(), down = NSBezierPath()
-        bars(in:a) { point,x,width in
+        bars(in: area) { point, x, width in
             if let v = point.upload, v > 0 {
-                let h = max(1, v/peak*(a.height/2))
-                up.appendRect(.init(x:x,y:a.midY-h,width:width,height:h))
+                let h = max(1, v / peak * (area.height / 2))
+                up.appendRect(.init(x: x, y: area.midY - h, width: width, height: h))
             }
             if let v = point.download, v > 0 {
-                let h = max(1,v/peak*(a.height/2))
-                down.appendRect(.init(x:x,y:a.midY,width:width,height:h))
+                let h = max(1, v / peak * (area.height / 2))
+                down.appendRect(.init(x: x, y: area.midY, width: width, height: h))
             }
         }
-        TrayPalette.track.setFill(); NSRect(x:a.minX,y:a.midY,width:a.width,height:0.7).fill()
-        TrayPalette.normal.setFill(); up.fill()
-        TrayPalette.user.setFill(); down.fill()
+        PanelInk.grid.setFill(); NSRect(x: area.minX, y: area.midY, width: area.width, height: 1).fill()
+        PanelInk.amber.setFill(); up.fill()
+        PanelInk.cyan.setFill(); down.fill()
     }
+
     private func drawSensors() {
-        let d = reading.sample?.detail
-        header("Sensors",trailing:d?.thermalState ?? "")
-        let r = min(28,(bounds.height-31)/2-3), cy = bounds.height-r-6
-        let data: [(String,String,String,Double?)] = [
-            ("CPU",PanelValue.units(d?.cpuTemperatureCelsius,"°"),"°C",d?.cpuTemperatureCelsius),
-            ("GPU",PanelValue.units(d?.gpuTemperatureCelsius,"°"),"°C",d?.gpuTemperatureCelsius),
-            ("Fan max",PanelValue.units(d?.fans.map(\.rpm).max(),""),"RPM",nil)
+        let detail = reading.sample?.detail
+        let state = detail?.thermalState
+        let tone: NSColor?
+        switch state {
+        case "Nominal": tone = PanelInk.accent
+        case "Fair": tone = PanelInk.warm
+        case "Serious", "Critical": tone = PanelInk.danger
+        default: tone = nil
+        }
+        header("Sensors", symbol: "thermometer.medium", trailing: state.map { "Thermal · " + $0 } ?? "", tone: tone)
+        let data = [
+            ("CPU", PanelValue.units(detail?.cpuTemperatureCelsius, " °C", 1)),
+            ("GPU", PanelValue.units(detail?.gpuTemperatureCelsius, " °C", 1)),
+            ("Fastest fan", PanelValue.units(detail?.fans.map(\.rpm).max(), " RPM"))
         ]
-        for (i,item) in data.enumerated() {
-            let cx = bounds.width*CGFloat(2*i+1)/6, center = NSPoint(x:cx,y:cy)
-            TrayPalette.ring(center,radius:r,width:1.8,color:TrayPalette.track)
-            if let v = item.3 { TrayPalette.ring(center,radius:r,to:min(100,max(0,v))/100,width:2.5,color:i == 0 ? TrayPalette.user : TrayPalette.system) }
-            TrayPalette.text(item.0,.init(x:cx-r-7,y:cy-18,width:r*2+14,height:13),size:9.5,color:TrayPalette.soft,align:.center)
-            let digits = i == 2 ? 14.5 : 18.0
-            TrayPalette.text(item.1,.init(x:cx-r-5,y:cy-6,width:r*2+10,height:23),size:digits,weight:.semibold,align:.center,numeric:true)
-            if i == 2 { TrayPalette.text(item.2,.init(x:cx-r,y:cy+10,width:r*2,height:11),size:8,color:TrayPalette.soft,align:.center) }
+        let width = contentWidth / 3
+        for (i, item) in data.enumerated() {
+            let x = 14 + CGFloat(i) * width
+            if i > 0 {
+                PanelInk.rule.setFill()
+                NSRect(x: x, y: 37, width: 1, height: 31).fill()
+            }
+            TrayPalette.text(item.0, .init(x: x, y: 32, width: width, height: 16),
+                             size: 11.5, color: secondary, align: .center)
+            TrayPalette.text(item.1, .init(x: x, y: 48, width: width, height: 22),
+                             size: 15, weight: .semibold, align: .center, numeric: true)
         }
     }
+
     private func drawPower() {
         let trend = reading.powerTrend
-        header("System power", trailing: trend.peak != nil && reading.span != "Now" ? reading.span : "")
-        let current = reading.point?.systemPowerWatts.map { PanelValue.units($0, " W", 1) } ?? "— W"
-        TrayPalette.text(current, .init(x:11, y:25, width:102, height:28), size:20, color:TrayPalette.amber, weight:.medium, numeric:true)
-        let area = NSRect(x:119, y:28, width:bounds.width-133, height:21)
+        header("System power", symbol: TrayMetric.power.symbol, trailing: trend.peak != nil ? reading.span : "")
+        let current = PanelValue.units(reading.point?.systemPowerWatts, " W", 1)
+        TrayPalette.text(current, .init(x: 14, y: 31, width: 114, height: 27),
+                         size: 20, color: PanelInk.warm, weight: .semibold, numeric: true)
+        let area = NSRect(x: 138, y: 34, width: bounds.width - 156, height: 19)
         if let peak = trend.peak {
-            drawPowerTrend(trend, peak:peak, in:area)
+            drawPowerTrend(trend, peak: peak, in: area)
         } else {
-            TrayPalette.text("No watt readings", area, size:10.5, color:TrayPalette.soft, align:.right)
+            TrayPalette.text("No watt readings", area, size: 11.5, color: secondary, align: .right)
         }
-        let y: CGFloat = 54
-        TrayPalette.text(reading.powerSource, .init(x:11, y:y, width:bounds.width-129, height:17), size:11, color:TrayPalette.soft)
+        let y: CGFloat = 61
+        TrayPalette.text(reading.powerSource, .init(x: 14, y: y, width: contentWidth - 130, height: 17),
+                         size: 12, color: secondary)
         if let peak = trend.peak {
             TrayPalette.text("Peak " + PanelValue.units(peak, " W", 1),
-                      .init(x:bounds.width-123, y:y, width:112, height:17),
-                      size:11, color:TrayPalette.soft, align:.right, numeric:true)
+                             .init(x: bounds.width - 140, y: y, width: 126, height: 17),
+                             size: 12, color: secondary, align: .right, numeric: true)
         }
         if let status = reading.batteryStatus {
-            TrayPalette.text(status, .init(x:11, y:y+17, width:bounds.width-113, height:16), size:11, color:TrayPalette.soft, numeric:true)
+            TrayPalette.text(status, .init(x: 14, y: y + 20, width: contentWidth - 92, height: 17),
+                             size: 12, color: ink, numeric: true)
             if let percent = reading.batteryPercent {
-                let track = NSRect(x:bounds.width-88, y:y+23, width:77, height:4)
-                TrayPalette.track.setFill()
-                NSBezierPath(roundedRect:track, xRadius:2, yRadius:2).fill()
-                if percent > 0 {
-                    let charge = NSRect(x:track.minX, y:track.minY, width:track.width*percent/100, height:track.height)
-                    TrayPalette.system.setFill()
-                    NSBezierPath(roundedRect:charge, xRadius:2, yRadius:2).fill()
-                }
+                TrayPalette.meter(.init(x: bounds.width - 96, y: y + 25, width: 82, height: 5),
+                                  percent: percent, color: PanelInk.accent)
             }
         }
     }
@@ -476,7 +496,7 @@ private final class ModuleButton: NSButton {
     private func drawPowerTrend(_ trend: PanelPowerTrend, peak: Double, in area: NSRect) {
         // Anchor the area at zero watts and round the displayed ceiling to 5 W.
         let scale = max(5, ceil(peak/5)*5)
-        TrayPalette.track.withAlphaComponent(0.65).setFill()
+        PanelInk.rule.setFill()
         NSRect(x:area.minX, y:area.maxY, width:area.width, height:0.7).fill()
         for run in trend.segments {
             guard let first = run.first else { continue }
@@ -496,17 +516,17 @@ private final class ModuleButton: NSButton {
                     fill.line(to:NSPoint(x:end.x, y:area.maxY))
                     fill.line(to:NSPoint(x:begin.x, y:area.maxY))
                     fill.close()
-                    TrayPalette.amber.withAlphaComponent(0.17).setFill()
+                    PanelInk.warm.withAlphaComponent(0.17).setFill()
                     fill.fill()
                 }
                 line.lineWidth = 1.5
                 line.lineJoinStyle = .round
-                TrayPalette.amber.setStroke()
+                PanelInk.warm.setStroke()
                 line.stroke()
             }
             // Isolated historical readings remain visible. A diamond identifies the
             // newest point only when that live sample actually carries a measurement.
-            if run.count == 1 { TrayPalette.circle(end, diameter:3, color:TrayPalette.amber) }
+            if run.count == 1 { TrayPalette.circle(end, diameter:3, color:PanelInk.warm) }
             if run.last?.x == 1, reading.point?.systemPowerWatts != nil {
                 let marker = NSBezierPath()
                 marker.move(to:NSPoint(x:end.x, y:end.y-2.6))
@@ -514,7 +534,7 @@ private final class ModuleButton: NSButton {
                 marker.line(to:NSPoint(x:end.x, y:end.y+2.6))
                 marker.line(to:NSPoint(x:end.x-2.6, y:end.y))
                 marker.close()
-                TrayPalette.amber.setFill()
+                PanelInk.warm.setFill()
                 marker.fill()
             }
         }
@@ -531,21 +551,19 @@ private final class ModuleColumn: NSView {
     }
     required init?(coder:NSCoder) { fatalError() }
     func place(_ reading: PanelSample, width: CGFloat, compact: Bool) -> CGFloat {
-        var y: CGFloat = 3
-        let gap: CGFloat = compact ? 5 : 7
+        var y: CGFloat = 2
+        let gap: CGFloat = compact ? 6 : 8
         for button in modules {
             let h: CGFloat
             switch button.module {
-            case .cpu: h = compact ? 91 : 111
-            case .memory: h = compact ? 116 : 131
-            case .storage: h = 29 + CGFloat(max(1,reading.disks.count))*(compact ? 34 : 39)
-            case .network: h = compact ? 84 : 101
-            case .sensors: h = compact ? 79 : 93
-            case .power: h = reading.batteryStatus == nil ? 73 : 90
+            case .cpu: h = compact ? 94 : 106
+            case .memory: h = compact ? 103 : 109
+            case .storage: h = reading.disks.isEmpty ? 61 : 35 + CGFloat(reading.disks.count) * (compact ? 38 : 42)
+            case .network: h = compact ? 104 : 119
+            case .sensors: h = 79
+            case .power: h = reading.batteryStatus == nil ? 85 : 105
             }
-            button.isHidden = h == 0
-            if h == 0 { continue }
-            button.frame = .init(x:8,y:y,width:width-16,height:h)
+            button.frame = .init(x:10,y:y,width:width-20,height:h)
             y += h+gap
         }
         return y+2
@@ -558,16 +576,15 @@ private final class TrayShell: NSView {
     let column = ModuleColumn()
     let dashboard = NSButton(title: "Open Dashboard", target: nil, action: nil)
     let options = NSButton(title: "Options", target: nil, action: nil)
-    private let heading = NSTextField(labelWithString: "Fluxfinch")
+    private let heading = NSTextField(labelWithString: "F1NCH")
     let stamp = NSTextField(labelWithString: "Awaiting sample")
     var data = PanelSample([],nil,interval:10)
-    static let headerHeight: CGFloat = 39
-    static let footerHeight: CGFloat = 43
+    static let headerHeight: CGFloat = 50
+    static let footerHeight: CGFloat = 48
 
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = TrayPalette.background.cgColor
         scroller.drawsBackground = false
         scroller.borderType = .noBorder
         scroller.hasVerticalScroller = true
@@ -577,11 +594,10 @@ private final class TrayShell: NSView {
         scroller.documentView = column
         scroller.contentView.drawsBackground = false
         addSubview(scroller)
-        heading.font = PanelInk.displayFont(size:17,weight:.bold)
-        heading.textColor = TrayPalette.text
+        heading.attributedStringValue = PanelInk.wordmark(size: 18, text: PanelInk.ink, digit: PanelInk.warm)
         addSubview(heading)
-        stamp.textColor = TrayPalette.soft
-        stamp.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        stamp.textColor = PanelInk.muted
+        stamp.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         stamp.alignment = .right
         addSubview(stamp)
         for (button, symbol) in [(dashboard, "rectangle.3.group"), (options, "slider.horizontal.3")] {
@@ -592,6 +608,8 @@ private final class TrayShell: NSView {
             addSubview(button)
         }
         dashboard.setAccessibilityLabel("Open Dashboard")
+        dashboard.toolTip = "Open the full F1NCH dashboard"
+        options.toolTip = "Choose readouts, sampling, login and export options"
         options.setAccessibilityLabel("Open Options")
     }
     required init?(coder:NSCoder) { fatalError() }
@@ -602,19 +620,25 @@ private final class TrayShell: NSView {
         super.layout()
         let header = Self.headerHeight
         let footerY = bounds.height - Self.footerHeight
-        heading.frame = NSRect(x: 43, y: 6, width: bounds.width * 0.5 - 43, height: 26)
-        stamp.frame = NSRect(x: bounds.midX, y: 12, width: bounds.midX - 14, height: 17)
+        heading.frame = NSRect(x: 50, y: 14, width: 106, height: 25)
+        stamp.frame = NSRect(x: 161, y: 18, width: bounds.width - 177, height: 18)
         scroller.frame = NSRect(x: 0, y: header, width: bounds.width, height: max(1, footerY - header))
         let width = scroller.contentSize.width
-        let height = column.place(data, width: width, compact: bounds.height < 520)
+        let height = column.place(data, width: width, compact: bounds.height < 680)
         column.setFrameSize(.init(width: width, height: height))
-        dashboard.frame = NSRect(x: 8, y: footerY + 5, width: 155, height: 32)
-        options.frame = NSRect(x: bounds.width - 102, y: footerY + 5, width: 94, height: 32)
+        dashboard.frame = NSRect(x: 9, y: footerY + 8, width: bounds.width - 136, height: 32)
+        options.frame = NSRect(x: bounds.width - 122, y: footerY + 8, width: 113, height: 32)
     }
     override func draw(_ dirtyRect:NSRect) {
         super.draw(dirtyRect)
-        PanelInk.drawBrand(in:NSRect(x:11,y:5,width:28,height:28))
-        TrayPalette.border.setFill(); NSRect(x:9,y:bounds.height-Self.footerHeight,width:bounds.width-18,height:0.7).fill()
+        PanelInk.page.setFill()
+        dirtyRect.fill()
+        let plate = NSRect(x: 12, y: 10, width: 31, height: 31)
+        PanelInk.railBackground.setFill()
+        NSBezierPath(roundedRect: plate, xRadius: 8, yRadius: 8).fill()
+        PanelInk.drawBrand(in: plate)
+        PanelInk.rule.setFill()
+        NSRect(x: 11, y: bounds.height - Self.footerHeight, width: bounds.width - 22, height: 1).fill()
     }
 }
 
@@ -626,14 +650,14 @@ final class TrayPanel: NSViewController {
     }
     private static func size(on screen: NSScreen?) -> NSSize {
         let available = max(155, (screen?.visibleFrame.height ?? 800)-42)
-        return NSSize(width: 352, height: min(745, available))
+        return NSSize(width: 372, height: min(765, available))
     }
     var onDashboard: (() -> Void)?
     var onOptions: ((NSButton)->Void)?
     var onSection: ((DashboardSection)->Void)?
     private let shell = TrayShell()
     override func loadView() {
-        view = shell; view.appearance = NSAppearance(named:.darkAqua)
+        view = shell
         let size = Self.panelSize
         shell.frame = .init(origin:.zero,size:size)
         preferredContentSize = size
@@ -642,6 +666,13 @@ final class TrayPanel: NSViewController {
         for b in shell.column.modules { b.target = self; b.action = #selector(openModule(_:)) }
         let order = shell.column.modules as [NSView] + [shell.dashboard,shell.options]
         for (i,element) in order.enumerated() { element.nextKeyView = order[(i+1)%order.count] }
+    }
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        // On short screens the module list can extend below the fixed actions.
+        if shell.column.bounds.height > shell.scroller.contentSize.height {
+            shell.scroller.flashScrollers()
+        }
     }
     @objc private func dashboardAction() { onDashboard?() }
     @objc private func optionsAction(_ b:NSButton) { onOptions?(b) }
@@ -653,10 +684,11 @@ final class TrayPanel: NSViewController {
         let state = PanelSample(points,sample,interval:interval)
         shell.data = state
         for b in shell.column.modules { b.put(state) }
-        shell.stamp.stringValue = sample.map { "Updated " + TrayFormat.clock.string(from:$0.timestamp) } ?? "Awaiting sample"
-        shell.stamp.toolTip = "Latest sample time. Sampling every "+TrayFormat.duration(interval)+". History covers "+state.span+"."
+        shell.stamp.stringValue = sample.map { TrayFormat.clock.string(from:$0.timestamp) + "  ·  Every " + TrayFormat.duration(interval) } ?? "Awaiting sample"
+        shell.stamp.setAccessibilityLabel("Latest sample")
+        shell.stamp.toolTip = "Sampling every " + TrayFormat.duration(interval) + "."
         let limit = shell.window?.isVisible == true ? Self.size(on:shell.window?.screen) : Self.panelSize
-        let natural = shell.naturalHeight(width:limit.width,compact:limit.height<520)
+        let natural = shell.naturalHeight(width:limit.width,compact:limit.height<680)
         let size = NSSize(width:limit.width,height:min(limit.height,natural))
         if preferredContentSize != size { preferredContentSize = size }
         shell.needsLayout = true

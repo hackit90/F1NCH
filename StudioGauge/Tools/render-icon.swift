@@ -1,8 +1,8 @@
 import AppKit
 
 let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-let markURL = URL(fileURLWithPath: "Resources/FluxfinchMark.png")
-guard let mark = NSImage(contentsOf: markURL) else { fatalError("Could not read FluxfinchMark.png") }
+let markURL = URL(fileURLWithPath: "Resources/F1NCHMark.png")
+guard let mark = NSImage(contentsOf: markURL) else { fatalError("Could not read F1NCHMark.png") }
 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 let sky = NSColor(srgbRed: 0.075, green: 0.156, blue: 0.224, alpha: 1)
 let ink = NSColor(srgbRed: 0.026, green: 0.053, blue: 0.102, alpha: 1)

@@ -150,7 +150,7 @@ struct NetworkSnapshot: Codable, Equatable {
     static func read() -> Self {
         let keys = ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6", "State:/Network/Global/DNS"]
         let patterns = ["State:/Network/Interface/[^/]+/Link", "State:/Network/Service/[^/]+/DNS"]
-        let store = SCDynamicStoreCreate(nil, "Fluxfinch network" as CFString, nil, nil)
+        let store = SCDynamicStoreCreate(nil, "F1NCH network" as CFString, nil, nil)
         let state = store.flatMap {
             SCDynamicStoreCopyMultiple($0, keys as CFArray, patterns as CFArray) as? [String: [String: Any]]
         }

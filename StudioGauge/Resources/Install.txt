@@ -1,21 +1,21 @@
-Fluxfinch for Mac
+F1NCH for Mac
 
 Requires macOS Ventura 13 or later on an Intel or Apple silicon Mac.
 
 Installation
 
-1. Quit any running copy of Fluxfinch or its predecessor, Studio Gauge, using its menu bar menu.
-2. Drag Fluxfinch into Applications. You can also use the Applications folder in your own home folder. When updating, replace your existing copy in its original location.
-3. Eject the disk image. Open Fluxfinch from Applications. A click on the menu bar readouts opens the compact panel.
+1. Quit any running copy of F1NCH or a previous version (Fluxfinch or Studio Gauge) using its menu bar menu.
+2. Drag F1NCH into Applications. You can also use the Applications folder in your own home folder. Install to the same folder when updating. Keep just one active copy after confirming F1NCH opens and your data is available.
+3. Eject the disk image. Open F1NCH from Applications. A click on the menu bar readouts opens the compact panel.
 4. To start the monitor automatically, choose Monitor → Start at Login.
 
 The app runs locally on Intel and Apple silicon Macs. Hardware determines which temperature, fan, GPU, battery and system power readings are available. A dash indicates an unavailable reading. On Macs with no battery the power section shows the connected source and supported system power reading.
 
-If macOS cannot verify the developer and you trust the source, try opening the installed app once. Then go to System Settings → Privacy & Security and choose Open Anyway for Fluxfinch if offered. On managed Macs your administrator controls this option. Apple's first-open instructions:
+If macOS cannot verify the developer and you trust the source, try opening the installed app once. Then go to System Settings → Privacy & Security and choose Open Anyway for F1NCH if offered. On managed Macs your administrator controls this option. Apple's first-open instructions:
 https://support.apple.com/102445
 
-Existing history and preferences are kept when the app is replaced.
+Existing history and preferences are kept when the app is replaced. Use the half-circle in the sidebar to choose System, Light or Dark. Options opens the menu for sampling, readouts and export.
 
 Codex network diagnostics
 
-Open the Codex Skills folder on this disk image and copy studio-gauge-network into ~/.codex/skills to use it with Codex. The installed app also includes the skill in Contents/Resources/Skills. Ask it to inspect the current connection, check the gateway, or explain the route to Cloudflare. The network snapshot reads local state. The gateway and route checks send probes when you request them. Network → Speed Test measures internet download, upload and latency on demand using Cloudflare’s measurement endpoints. Live curves show the data as it arrives. Each run can transfer up to 250 MB of payload. Use History to revisit completed tests.
+Open the Codex Skills folder on this disk image and copy studio-gauge-network into ~/.codex/skills to use it with Codex. Update older copies of this helper so they can find F1NCH. The installed app also includes the skill in Contents/Resources/Skills. Ask it to inspect the current connection, check the gateway, or explain the route to Cloudflare. The network snapshot reads local state. The gateway and route checks send probes when you request them. Network → Speed Test measures internet download, upload and latency on demand using Cloudflare’s measurement endpoints. Live curves show the data as it arrives. Each run can transfer up to 250 MB of payload. Use History to revisit completed tests.

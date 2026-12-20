@@ -34,119 +34,176 @@ private func networkTextHeight(_ field: NSTextField, width: CGFloat) -> CGFloat 
 }
 
 private final class RadioScale: PanelView {
-    var wifi: WiFiSnapshot? { didSet { needsDisplay = true } }
-    init() { super.init(.clear); setAccessibilityElement(false) }
+    var wifi: WiFiSnapshot? { didSet { if wifi != oldValue { needsDisplay = true } } }
+    init() { super.init(PanelInk.inset, corners: 9); setAccessibilityElement(false) }
     required init?(coder:NSCoder) { fatalError() }
+
     override func draw(_ dirtyRect:NSRect) {
         super.draw(dirtyRect)
-        let left: CGFloat = 52, right = bounds.width-22
-        guard right > left+40 else { return }
-        for (i,row) in [("Signal",wifi?.rssiDBm,PanelInk.ink),("Noise",wifi?.noiseDBm,PanelInk.orangeInk)].enumerated() {
-            let y = CGFloat(9+i*17)
-            PanelInk.field(row.0,in:NSRect(x:0,y:y-7,width:left-5,height:16),color:PanelInk.muted,size:10.5,mono:false)
+        let left: CGFloat = 64, right = bounds.width - 32
+        guard right > left + 40 else { return }
+        for (i, row) in [("Signal", wifi?.rssiDBm, PanelInk.accent), ("Noise", wifi?.noiseDBm, PanelInk.warm)].enumerated() {
+            let y = CGFloat(17 + i * 21)
+            PanelInk.field(row.0, in: .init(x: 11, y: y-8, width: left-16, height: 17),
+                           color: row.2, size: 11.5, mono: false, weight: .semibold)
+            let track = NSRect(x: left, y: y-2, width: right-left, height: 4)
             PanelInk.rule.setFill()
-            NSBezierPath(roundedRect:NSRect(x:left,y:y-1,width:right-left,height:2),xRadius:1,yRadius:1).fill()
+            NSBezierPath(roundedRect: track, xRadius: 2, yRadius: 2).fill()
             if let value = row.1 {
-                let ratio = min(1,max(0,CGFloat(value+110)/90))
-                let x = left + ratio*(right-left)
+                let ratio = min(1, max(0, CGFloat(value + 110) / 90))
+                let x = left + ratio * (right-left)
                 row.2.setFill()
-                NSBezierPath(ovalIn:NSRect(x:x-4,y:y-4,width:8,height:8)).fill()
+                NSBezierPath(roundedRect: .init(x: left, y: y-2, width: x-left, height: 4), xRadius: 2, yRadius: 2).fill()
+                NSBezierPath(ovalIn: .init(x: x-4.5, y: y-4.5, width: 9, height: 9)).fill()
             }
         }
-        for (i,label) in ["−110","−80","−50","−20 dBm"].enumerated() {
-            let x = left+CGFloat(i)*(right-left)/3
-            PanelInk.field(label,in:NSRect(x:x-23,y:33,width:46,height:15),color:PanelInk.muted,size:9,alignment:.center)
+        for (i, label) in ["−110", "−80", "−50", "−20 dBm"].enumerated() {
+            let x = left + CGFloat(i) * (right-left) / 3
+            PanelInk.field(label, in: .init(x: x-26, y: 49, width: 52, height: 16), color: PanelInk.muted, size: 10, alignment: .center)
         }
     }
 }
 
 private final class NetworkInfoCard: PanelView {
-    private let title = PanelInk.text(size:16,weight:.semibold)
-    private let note = wrappedNetworkLabel(size:12,color:PanelInk.muted)
+    private let title = PanelInk.text(size: 16, weight: .semibold)
+    private let note = wrappedNetworkLabel(size: 12, color: PanelInk.muted)
+    private let iconBG = PanelView(PanelInk.inset, corners: 10)
     private let icon = NSImageView()
+    private let spinner = NSProgressIndicator()
     private var fields: [NetworkField] = []
     private var rows: [(NSTextField,NSTextField)] = []
+    private var rules: [NSRect] = []
+    private var buttons: [NSButton] = []
+    private var splitIndex: Int?
     var accessory: NSView? {
         didSet {
-            if oldValue !== accessory { oldValue?.removeFromSuperview(); if let accessory { addSubview(accessory) } }
+            if oldValue !== accessory {
+                oldValue?.removeFromSuperview()
+                if let accessory { addSubview(accessory) }
+                needsLayout = true
+            }
         }
     }
 
     init() {
-        super.init(PanelInk.paper,border:true,corners:8)
-        for v in [title,note,icon] as [NSView] { addSubview(v) }
+        super.init(PanelInk.paper,border:true,corners:14)
+        for v in [title, note, iconBG] as [NSView] { addSubview(v) }
+        iconBG.addSubview(icon)
+        iconBG.addSubview(spinner)
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
         icon.imageScaling = .scaleProportionallyDown
-        icon.contentTintColor = PanelInk.ink
+        icon.contentTintColor = PanelInk.accent
         setAccessibilityRole(.group)
     }
     required init?(coder:NSCoder) { fatalError() }
-    func put(_ name: String, _ detail: String, _ symbol: String, _ values: [NetworkField]) {
+
+    func installActions(_ actions: [NSButton]) {
+        buttons = actions
+        for button in actions { addSubview(button) }
+    }
+
+    func put(_ name: String, _ detail: String, _ symbol: String, _ values: [NetworkField],
+             splitAt: Int? = nil, busy: Bool = false) {
+        splitIndex = splitAt
         title.stringValue = name
-        note.stringValue = detail
+        if note.stringValue != detail { note.stringValue = detail }
         setAccessibilityLabel(name)
-        icon.image = NSImage(systemSymbolName:symbol,accessibilityDescription:nil)?
-            .withSymbolConfiguration(.init(pointSize:16,weight:.medium))
+        icon.isHidden = busy
+        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 16, weight: .semibold))
         needsLayout = true
-        needsDisplay = true
         guard fields != values else { return }
         fields = values
         while rows.count > fields.count {
             let row = rows.removeLast()
             row.0.removeFromSuperview(); row.1.removeFromSuperview()
         }
-        for (i,item) in fields.enumerated() {
+        for (i, item) in fields.enumerated() {
             if i == rows.count {
-                let key = wrappedNetworkLabel(size:11.5,color:PanelInk.muted)
+                let key = wrappedNetworkLabel(size: 12, color: PanelInk.muted)
                 key.isSelectable = false
-                let value = wrappedNetworkLabel(size:12,color:PanelInk.ink,mono:true)
-                rows.append((key,value)); addSubview(key); addSubview(value)
+                let value = wrappedNetworkLabel(size: 12, color: PanelInk.ink, mono: true)
+                rows.append((key, value)); addSubview(key); addSubview(value)
             }
-            rows[i].0.stringValue = item.label
-            rows[i].1.stringValue = item.value
-            rows[i].1.setAccessibilityLabel(item.label)
-            rows[i].1.toolTip = item.value
+            let (key, value) = rows[i]
+            key.stringValue = item.label
+            // Leave unchanged values alone so selecting an address survives counter refreshes.
+            if value.stringValue != item.value { value.stringValue = item.value }
+            value.setAccessibilityLabel(item.label)
+            value.toolTip = item.value
         }
-        needsLayout = true
-        needsDisplay = true
     }
-    // Use the same measurements in the parent scroll layout and in the card.
+
+    // Measuring and placing use the same wrapped heights, including scoped IPv6 addresses.
     func height(at width: CGFloat, place: Bool = false) -> CGFloat {
-        let inset: CGFloat = 15
-        let inner = max(1,width-2*inset)
+        let inset: CGFloat = 16
+        let inner = max(1, width-2*inset)
+        let textWidth = max(1, inner-50)
+        let noteHeight = note.stringValue.isEmpty ? 0 : networkTextHeight(note, width: textWidth)
+        let headerH = max(38, 22+noteHeight)
         if place {
-            icon.frame = NSRect(x:inset,y:15,width:19,height:19)
-            title.frame = NSRect(x:inset+27,y:12,width:max(1,inner-27),height:24)
+            rules.removeAll(keepingCapacity:true)
+            iconBG.frame = .init(x: inset, y: 15, width: 38, height: 38)
+            icon.frame = .init(x: 7, y: 7, width: 24, height: 24)
+            spinner.frame = .init(x: 11, y: 11, width: 16, height: 16)
+            title.frame = .init(x: inset+50, y: noteHeight == 0 ? 23 : 14, width: textWidth, height: 22)
+            note.frame = .init(x: inset+50, y: 37, width: textWidth, height: noteHeight)
         }
-        var y: CGFloat = 42
-        if !note.stringValue.isEmpty {
-            let h = networkTextHeight(note,width:inner)
-            if place { note.frame = NSRect(x:inset,y:y,width:inner,height:h) }
-            y += h+10
-        } else if place { note.frame = .zero }
+        var y = 15 + headerH + 12
         if let accessory {
-            let h: CGFloat = accessory is RadioScale ? 50 : 28
-            if place { accessory.frame = NSRect(x:inset-2,y:y,width:inner+4,height:h) }
-            y += h+8
+            let scale = accessory is RadioScale
+            let h: CGFloat = scale ? 70 : 28
+            let w = scale ? inner : min(inner, 440)
+            if place { accessory.frame = NSRect(x: inset, y: y, width: w, height: h) }
+            y += h+10
         }
-        let column = min(135,max(84,floor(inner*0.33)))
-        let rightWidth = max(1,inner-column-12)
-        for (key,value) in rows {
-            let rowH = max(networkTextHeight(key,width:column),networkTextHeight(value,width:rightWidth))
-            if place {
-                key.frame = NSRect(x:inset,y:y+3,width:column,height:rowH)
-                value.frame = NSRect(x:inset+column+12,y:y+3,width:rightWidth,height:rowH)
+
+        func fieldsHeight(_ indices: Range<Int>, x: CGFloat, width: CGFloat) -> CGFloat {
+            let column = min(132, max(84, floor(width*0.35)))
+            let rightWidth = max(1, width-column-12)
+            var offset = y
+            for index in indices {
+                let (key, value) = rows[index]
+                let rowH = max(networkTextHeight(key, width: column), networkTextHeight(value, width: rightWidth))
+                if place {
+                    rules.append(.init(x: x, y: offset, width: width, height: 1))
+                    key.frame = .init(x: x, y: offset+7, width: column, height: rowH)
+                    value.frame = .init(x: x+column+12, y: offset+7, width: rightWidth, height: rowH)
+                }
+                offset += rowH + 12
             }
-            y += rowH+9
+            return offset
         }
-        return y+8
+        if let splitIndex, width >= 730, rows.indices.contains(splitIndex) {
+            let col = floor((inner-28)/2)
+            y = max(fieldsHeight(0..<splitIndex, x: inset, width: col),
+                    fieldsHeight(splitIndex..<rows.count, x: inset+col+28, width: col))
+        } else {
+            y = fieldsHeight(0..<rows.count, x: inset, width: inner)
+        }
+
+        let visible = buttons.filter { !$0.isHidden }
+        if !visible.isEmpty {
+            var x = inset-2
+            for b in visible {
+                let w = max(96, ceil(b.fittingSize.width)+6)
+                if x+w > width-inset && x > inset-2 { x = inset-2; y += 34 }
+                if place { b.frame = .init(x: x, y: y, width: w, height: 30) }
+                x += w+6
+            }
+            y += 34
+        }
+        if place { needsDisplay = true }
+        return y + (rows.isEmpty && visible.isEmpty ? 4 : 10)
     }
     override func layout() { super.layout(); _ = height(at:bounds.width,place:true) }
     override func draw(_ dirtyRect:NSRect) {
         super.draw(dirtyRect)
-        PanelInk.rule.withAlphaComponent(0.7).setFill()
-        for row in rows {
-            NSBezierPath(rect:NSRect(x:15,y:row.0.frame.minY-4,width:max(1,bounds.width-30),height:0.6)).fill()
-        }
+        PanelInk.rule.withAlphaComponent(0.68).setFill()
+        for rule in rules { rule.fill() }
     }
 }
 
@@ -183,12 +240,18 @@ final class NetworkDetailView: PanelView {
         super.init(.clear)
         speed.onRunningChange = { [weak self] in self?.onSpeedRunningChange?() }
         speed.onResize = { [weak self] in self?.needsLayout = true; self?.onResize?() }
-        for v in [primary,secondary,selected,ping,trace,cancel,speed] as [NSView] { addSubview(v) }
-        for b in [ping,trace,cancel] {
+        primary.installActions([ping,trace,cancel])
+        for v in [primary,secondary,selected,speed] as [NSView] { addSubview(v) }
+        for (b, symbol) in [(ping, "waveform.path.ecg"), (trace, "point.topleft.down.to.point.bottomright.curvepath"), (cancel, "stop.fill")] {
+            b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            b.imagePosition = .imageLeading
             b.target = self
             b.bezelStyle = .rounded
             b.setAccessibilityLabel(b.title)
         }
+        ping.toolTip = "Send four requests to the selected gateway."
+        trace.toolTip = "Follow the IPv4 route to Cloudflare, including intermediate hops."
+        cancel.contentTintColor = PanelInk.danger
         ping.action = #selector(startPing)
         trace.action = #selector(startTrace)
         cancel.action = #selector(cancelTest)
@@ -288,11 +351,6 @@ final class NetworkDetailView: PanelView {
         onResize?()
     }
 
-    private func path(from sources: [String], to gateway: String?) -> String {
-        guard let gateway else { return "No gateway reported" }
-        guard let source = sources.first else { return gateway }
-        return source + " → " + gateway
-    }
     private func showConnection() {
         guard let s = snapshot else {
             primary.put("Current route","Reading this Mac’s network configuration…","point.3.connected.trianglepath.dotted",[])
@@ -306,10 +364,10 @@ final class NetworkDetailView: PanelView {
         let absent = s.connectionType == .unknown ? "Unavailable" : "No route"
         primary.put("Current route",routeNote,"arrow.triangle.swap",[
             .init("IPv4 interface",s.primaryIPv4Interface ?? absent),
-            .init("Local → gateway",path(from:s.ipv4Addresses,to:s.ipv4Gateway)),
+            .init("IPv4 gateway",s.ipv4Gateway ?? (s.primaryIPv4Interface == nil ? absent : "None reported")),
             .init("IPv6 interface",s.primaryIPv6Interface ?? absent),
-            .init("Local → gateway",path(from:s.ipv6Addresses,to:s.ipv6Gateway))])
-        secondary.put("Local addresses","Addresses reported for the primary connection.","network",[
+            .init("IPv6 gateway",s.ipv6Gateway ?? (s.primaryIPv6Interface == nil ? absent : "None reported"))])
+        secondary.put("Local addresses","Primary connection and DNS servers","network",[
             .init("IPv4",lines(s.ipv4Addresses)),
             .init("IPv6",lines(s.ipv6Addresses)),
             .init("DNS servers",lines(s.dnsServers))])
@@ -324,13 +382,13 @@ final class NetworkDetailView: PanelView {
             return
         }
         func count(_ n:UInt64?) -> String { n.map { $0.formatted() } ?? "Unavailable" }
-        selected.put("Interface details","Packet and error counters belong to the selected interface.","cable.connector",[
+        selected.put("Interface details","Choose a link to inspect its addresses and packet counters.","cable.connector",[
             .init("Link state",link.isUp ? "Up" : "Down"),
             .init("MTU",link.mtu.map { "\($0) bytes" } ?? "Unavailable"),
             .init("Nominal link rate",link.linkRateBps.map { PanelValue.n(Double($0)/1_000_000,1)+" Mbps" } ?? "Unavailable"),
             .init("IPv4 addresses",lines(link.ipv4Addresses)), .init("IPv6 addresses",lines(link.ipv6Addresses)),
             .init("Received packets",count(link.rxPackets)), .init("Sent packets",count(link.txPackets)),
-            .init("Receive errors",count(link.rxErrors)), .init("Send errors",count(link.txErrors))])
+            .init("Receive errors",count(link.rxErrors)), .init("Send errors",count(link.txErrors))], splitAt: 5)
     }
 
     private func showWiFi() {
@@ -361,9 +419,9 @@ final class NetworkDetailView: PanelView {
         let noise = w.noiseDBm.map { "\($0) dBm" } ?? "Unavailable"
         let snr = w.snrDB.map { "\($0) dB" } ?? "Unavailable"
         let tx = w.txRateMbps.map { PanelValue.n($0,$0.rounded() == $0 ? 0 : 1) + " Mbps" } ?? "Unavailable"
-        secondary.put("Radio readings","Signal closer to 0 dBm is stronger. Link rate is the negotiated radio speed.","waveform",[
+        secondary.put("Radio readings","A signal closer to 0 dBm is stronger.","waveform",[
             .init("Signal (RSSI)",signal), .init("Noise floor",noise),
-            .init("Signal to noise",snr), .init("Transmit link rate",tx)])
+            .init("Signal to noise",snr), .init("Negotiated rate",tx)])
     }
 
     private func showDiagnostics() {
@@ -378,7 +436,7 @@ final class NetworkDetailView: PanelView {
         trace.isEnabled = running == nil && snapshot?.primaryIPv4Interface != nil
         cancel.isHidden = running == nil
         primary.put("Network diagnostics",
-                    "Test your local router or trace the external IPv4 route to Cloudflare (1.1.1.1).",
+                    "Check the selected router or trace the IPv4 route to Cloudflare.",
                     "point.topleft.down.to.point.bottomright.curvepath",
                     choices.isEmpty ? [.init("Gateway",snapshot == nil ? "Reading configuration…" : "No gateway reported")] : [])
 
@@ -401,9 +459,15 @@ final class NetworkDetailView: PanelView {
             switch running {
             case .ping: message = "Waiting for replies from " + (gateway ?? "the gateway") + "…"
             case .trace: message = "Tracing the route to 1.1.1.1…"
-            case nil: message = notice ?? "Choose a test above to measure this connection."
+            case nil:
+                if let notice { message = notice }
+                else if snapshot == nil { message = "Checking available routes…" }
+                else if !ping.isEnabled && !trace.isEnabled { message = "Connect to a network to run diagnostics." }
+                else if !trace.isEnabled { message = "Test the gateway. Tracing requires an IPv4 route." }
+                else if !ping.isEnabled { message = "Trace the route. No gateway is available for a local test." }
+                else { message = "Choose a test above to measure this connection." }
             }
-            secondary.put("Test result",message,"waveform.path.ecg",[])
+            secondary.put("Test result",message,"waveform.path.ecg",[],busy:running != nil)
         }
     }
 
@@ -421,21 +485,13 @@ final class NetworkDetailView: PanelView {
             if place { speed.frame = NSRect(x:0,y:0,width:width,height:h) }
             return h
         }
-        if page == .diagnostics {
-            y += card(primary,0,y,width)+4
-            var x: CGFloat = 9
-            for b in [ping,trace,cancel] where !b.isHidden {
-                let w = max(94,b.fittingSize.width+6)
-                if x+w > width && x > 9 { x = 9; y += 32 }
-                if place { b.frame = NSRect(x:x,y:y,width:w,height:30) }
-                x += w+6
-            }
-            y += 36
-            y += card(secondary,0,y,width)
-        } else if !secondary.isHidden && width >= 660 {
+        if page != .diagnostics && !secondary.isHidden && width >= 710 {
             let leftWidth = floor((width-gap)/2), rightWidth = width-leftWidth-gap
-            let a = card(primary,0,0,leftWidth), b = card(secondary,leftWidth+gap,0,rightWidth)
-            y = max(a,b)
+            y = max(primary.height(at:leftWidth), secondary.height(at:rightWidth))
+            if place {
+                primary.frame = .init(x:0,y:0,width:leftWidth,height:y)
+                secondary.frame = .init(x:leftWidth+gap,y:0,width:rightWidth,height:y)
+            }
         } else {
             y = card(primary,0,0,width)
             if !secondary.isHidden { y += gap; y += card(secondary,0,y,width) }

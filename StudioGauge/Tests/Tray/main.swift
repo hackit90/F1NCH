@@ -143,6 +143,8 @@ for (metric, readings) in edgeReadouts {
                 check(area.contains(rect.insetBy(dx: 0.01, dy: 0.01)), "Status components must fit the allocated cell")
                 check(occupied.dropFirst(i + 1).allSatisfy { !rect.intersects($0) }, "Status text and graphics overlap")
             }
+            let titleWidth = (metric.shortName as NSString).size(withAttributes: [.font: TrayReadoutLayout.titleFont]).width
+            check(layout.title.width >= titleWidth, "Menu bar label must fit at every style")
             if let value = layout.value {
                 check(value.width >= (text as NSString).size(withAttributes: [.font: TrayReadoutLayout.valueFont]).width,
                       "The full reading and unit must fit")
@@ -196,6 +198,41 @@ dashboardPie.update(invalidMemory[2].memoryBreakdown)
 check((memoryButton.accessibilityValue() as? String)?.localizedCaseInsensitiveContains("used unavailable") == true
       && (dashboardPie.accessibilityValue() as? String)?.localizedCaseInsensitiveContains("unavailable") == true,
       "VoiceOver must distinguish a missing RAM reading from a measured zero")
+
+// The short-screen popover scrolls all modules independently of its fixed actions.
+var manyVolumes = laptop
+manyVolumes.detail?.volumes = (0..<8).map {
+    VolumeReading(id: String($0), name: "External volume \($0) with a long name",
+                  availableBytes: gib, totalBytes: 4 * gib, isRemovable: true)
+}
+manyVolumes.detail?.thermalState = "Fair"
+panel.refresh([highPower], sample: manyVolumes, interval: 5)
+check(panel.view.appearance == nil, "Popover must inherit appearance changes")
+check(descendants(of: panel.view).contains { ($0 as? NSTextField)?.stringValue == "F1NCH" }, "Panel wordmark")
+guard let moduleScroll = panel.view.subviews.compactMap({ $0 as? NSScrollView }).first,
+      let document = moduleScroll.documentView,
+      let dashboardAction = controls.first(where: { $0.accessibilityLabel() == "Open Dashboard" }),
+      let optionsAction = controls.first(where: { $0.accessibilityLabel() == "Open Options" }),
+      let sensorsAction = controls.first(where: { $0.accessibilityLabel() == "Thermal sensors" })
+else { fatalError("Missing popover controls") }
+check((sensorsAction.accessibilityValue() as? String)?.contains("Thermal state Fair") == true,
+      "VoiceOver must include the thermal state shown in the panel")
+for height: CGFloat in [365, 575, 765] {
+    panel.view.setFrameSize(.init(width: panel.preferredContentSize.width, height: height))
+    panel.view.layoutSubtreeIfNeeded()
+    let actions = [dashboardAction.frame, optionsAction.frame]
+    check(!actions[0].intersects(actions[1]) && actions.allSatisfy {
+        panel.view.bounds.contains($0) && !$0.intersects(moduleScroll.frame)
+    }, "Pinned actions stay separated from each other and the scrolling list")
+    let frames = document.subviews.compactMap { ($0 as? NSButton)?.frame }
+    check(frames.count == 6 && frames.allSatisfy { document.bounds.contains($0) }
+          && zip(frames, frames.dropFirst()).allSatisfy { $0.maxY < $1.minY },
+          "Every resource stays inside the scrollable content without overlap")
+    powerButton.scrollToVisible(powerButton.bounds)
+    check(document.visibleRect.contains(powerButton.frame), "Power and battery remain reachable below mounted volumes")
+}
+check(PanelSample([], nil, interval: 5).span.isEmpty && seeded.span == "Saved",
+      "The popover must not label unavailable or restored readings as current")
 
 // Exercise the production navigation, legend and live interface table at the minimum window size.
 let dashboard = DashboardController(machine: "Test Mac")
@@ -279,7 +316,7 @@ check(networkTabs.sendAction(networkTabs.action!, to: networkTabs.target), "Open
 dashboard.showSection(.sensors)
 check(visible("CPU temperature") != nil && visible("GPU temperature") != nil && visible("System power") != nil,
       "Leaving Speed Test restores all three Sensors cards")
-check(window.title == "Fluxfinch", "Dashboard uses the current product name")
+check(window.title == "F1NCH", "Dashboard uses the current product name")
 
 // Legacy samples can have measured summaries but no individual sensor bank.
 // Preserve the measured CPU summary when no GPU reading is available.
@@ -298,4 +335,4 @@ let inventory = visible("Sensor inventory") as! NSTableView
 check(inventory.numberOfRows == 1, "A legacy CPU summary remains accessible")
 let cpuValue = (inventory.view(atColumn: 2, row: 0, makeIfNecessary: true) as? NSTextField)?.stringValue
 check(cpuValue == "61.5 °C", "Legacy temperatures preserve their units and precision")
-print("PASS Fluxfinch branding, Speed Test navigation, Sensors card visibility and legacy sensor readings.")
+print("PASS F1NCH branding, Speed Test navigation, Sensors card visibility and legacy sensor readings.")

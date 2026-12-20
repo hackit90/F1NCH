@@ -101,11 +101,11 @@ extension Tour {
             try networkTab(2)
             try networkScroll(false)
         }
-        try await expectNetwork(["Fluxfinch Lab", "58", "91", "33", "44", "802.11ax", "80 MHz"])
+        try await expectNetwork(["F1NCH Lab", "58", "91", "33", "44", "802.11ax", "80 MHz"])
         try await watch("Read radio measurements when the Wi-Fi name is unavailable") { try changeLink(.hiddenSSID) }
         try await expectNetwork(["Network name unavailable", "802.11ax", "33"])
         try await watch("Refresh the Wi-Fi network name", 1.7) { try changeLink(.wifi) }
-        try await expectNetwork(["Fluxfinch Lab"])
+        try await expectNetwork(["F1NCH Lab"])
         try await watch("Open network diagnostics", 2.2) { try networkTab(3) }
         try await exerciseNetworkProbes()
         try await speedTour()
@@ -115,7 +115,7 @@ extension Tour {
         }
         try await expectNetwork(["198.51.100.45", "198.51.100.1", "Ethernet"])
         try await watch("Open Wi-Fi on an Ethernet-only connection") { try networkTab(2) }
-        try check(!allVisibleText().contains("Fluxfinch Lab"), "Wireless identity removed after switching to Ethernet")
+        try check(!allVisibleText().contains("F1NCH Lab"), "Wireless identity removed after switching to Ethernet")
         try await watch("Offline · no default route", 3.0) {
             try networkTab(1)
             try changeLink(.offline)
@@ -138,7 +138,7 @@ extension Tour {
             try changeLink(.wifi)
             try networkControlsFit()
         }
-        try await expectNetwork(["Fluxfinch Lab"])
+        try await expectNetwork(["F1NCH Lab"])
         try await watch("Scroll through Wi-Fi readings at minimum width") { try networkScroll(true) }
         try await watch("Inspect the connection at minimum width") { try networkTab(1); try networkScroll(false) }
         try await watch("Open diagnostics at minimum width") { try networkTab(3); try networkScroll(false) }

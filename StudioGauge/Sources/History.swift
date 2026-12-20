@@ -109,7 +109,7 @@ final class History {
         }
     }
 
-    private let queue = DispatchQueue(label: "StudioGauge.History", qos: .utility)
+    private let queue = DispatchQueue(label: "F1NCH.History", qos: .utility)
     private let file: URL
     private var database: OpaquePointer?
     private var minutes: [Int64: Minute] = [:]
@@ -221,7 +221,7 @@ final class History {
 
     private func issue(_ message: String, database: OpaquePointer? = nil) -> NSError {
         let detail = database.map { ": " + String(cString: sqlite3_errmsg($0)) } ?? ""
-        return NSError(domain: "StudioGauge.History", code: 1, userInfo: [
+        return NSError(domain: "F1NCH.History", code: 1, userInfo: [
             NSLocalizedDescriptionKey: message + detail
         ])
     }

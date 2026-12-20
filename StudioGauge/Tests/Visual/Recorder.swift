@@ -13,6 +13,9 @@ struct VisualFailure: LocalizedError {
 /// its live AppKit view in menu-bar scenes.
 @MainActor final class VisualRecorder {
     static let size = CGSize(width: 1440, height: 960)
+    static func menuBarBackground(dark: Bool) -> NSColor {
+        PanelInk.rgb(dark ? 0x26282D : 0xE8EAEB)
+    }
     let writer: AVAssetWriter
     let input: AVAssetWriterInput
     let adaptor: AVAssetWriterInputPixelBufferAdaptor
@@ -104,7 +107,7 @@ struct VisualFailure: LocalizedError {
         (caption as NSString).draw(at: CGPoint(x: 102, y: 902), withAttributes: titleStyle)
         let source = trayAppearance == nil ? "ScreenCaptureKit · application window" : "AppKit · enlarged menu bar readout"
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        let subtitle = "Fluxfinch \(version)   /   \(source)   /   Automated UI test with sample data"
+        let subtitle = "F1NCH \(version)   /   \(source)   /   Automated UI test with sample data"
         (subtitle as NSString).draw(at: CGPoint(x: 44, y: 22), withAttributes: [.font: NSFont.systemFont(ofSize: 16), .foregroundColor: PanelInk.navText])
         let viewport = CGRect(x: 42, y: 63, width: 1356, height: 815)
         let scale = min(trayAppearance == nil ? 1.26 : 3.0, viewport.width / logicalSize.width, viewport.height / logicalSize.height)
@@ -112,7 +115,7 @@ struct VisualFailure: LocalizedError {
         let rect = CGRect(x: viewport.midX - size.width / 2, y: viewport.midY - size.height / 2, width: size.width, height: size.height)
         if let appearance = trayAppearance {
             let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            (dark ? PanelInk.rgb(0x26282D) : PanelInk.rgb(0xE8EAEB)).setFill()
+            Self.menuBarBackground(dark: dark).setFill()
             rect.insetBy(dx: -22, dy: -15).fill()
         }
         cg.interpolationQuality = .high
