@@ -39,11 +39,16 @@ private final class DashboardScreen: PanelView {
     let heading = PanelInk.text("System overview",size:30,weight:.semibold)
     let host = PanelInk.text(size:12.5,tone:PanelInk.muted)
     let range = PanelSelector(["10m","1h","24h"],label:"Chart history range")
-    let rangeLabel = PanelInk.text("History",size:12,weight:.medium,tone:PanelInk.muted)
+    private let peaksButton = NSButton(title:"Peaks",target:nil,action:nil)
+    private let resume = NSButton(title:"Live",target:nil,action:nil)
+    private var peaks: [HistoryPeak] = []
+    private var pinned: Date?
+    private let machine: String
     let cards = (0..<3).map { _ in GaugeCard() }
     let memoryCard = MemoryCard()
     let networkCard = NetworkCard()
-    private let networkDetail: NetworkDetailView
+    private var networkDetail: NetworkDetailView?
+    private let makeNetworkDetail: () -> NetworkDetailView
     private let networkTabs = PanelSelector(NetworkPage.allCases.map(\.title), label:"Network views")
     private let networkRefresh = NSButton()
     private let networkCopy = NSButton(title:"Copy connection JSON",target:nil,action:nil)
@@ -53,19 +58,24 @@ private final class DashboardScreen: PanelView {
     private var networkPage: NetworkPage { NetworkPage(rawValue:networkTabs.selectedSegment) ?? .traffic }
     var detailedNetwork: Bool { section == .network && networkPage != .traffic }
     var onSpeedRunningChange: (() -> Void)?
-    var speedIsRunning: Bool { networkDetail.speedIsRunning }
-    func stopActiveTests() { networkDetail.stopActiveTests() }
+    var speedIsRunning: Bool { networkDetail?.speedIsRunning == true }
+    func stopActiveTests() { networkDetail?.stopActiveTests() }
     var onRefreshNetwork: (() -> Void)?
     var onNetworkPage: (() -> Void)?
     let strip = ReadingsStrip()
-    let core = CorePanel()
-    let links = ReadingList("Network interfaces",columns:["Interface","Download","Upload"])
-    let cooling = SensorInventory()
-    let process = RankedPanel()
-    let plots: [ScopeKind:ScopePanel] = [
-        .utilization: ScopePanel(.utilization), .cpu: ScopePanel(.cpu), .ram: ScopePanel(.ram), .disk: ScopePanel(.disk),
-        .network: ScopePanel(.network), .temperature: ScopePanel(.temperature), .power: ScopePanel(.power)
-    ]
+    // Table headers, row views, search fields and detail controls are built
+    // on first use. The overview does not allocate any table views.
+    private lazy var core = CorePanel()
+    private lazy var links: ReadingList = {
+        let list = ReadingList("Network interfaces",columns:["Interface","Download","Upload"])
+        list.toolTip = Self.linkHelp
+        return list
+    }()
+    lazy var cooling = SensorInventory()
+    lazy var process = RankedPanel()
+    private static let linkHelp = "Physical interfaces include local and internet traffic."
+    private var detailPanel: NSView?
+    private(set) var plots: [ScopeKind:ScopePanel] = [:]
     private let scroll = NSScrollView()
     private let canvas = PanelView(PanelInk.page)
     private(set) var section = DashboardSection.overview
@@ -73,8 +83,11 @@ private final class DashboardScreen: PanelView {
     var onRange: (() -> Void)?
 
     init(machine: String, networkProbe: NetworkDiagnosing, networkPasteboard: NSPasteboard, speedTester: SpeedTesting, speedHistory: SpeedTestHistory) {
+        self.machine = machine
         self.networkPasteboard = networkPasteboard
-        self.networkDetail = NetworkDetailView(probe:networkProbe,speedTester:speedTester,pasteboard:networkPasteboard,speedHistory:speedHistory)
+        makeNetworkDetail = {
+            NetworkDetailView(probe:networkProbe, speedTester:speedTester, pasteboard:networkPasteboard, speedHistory:speedHistory)
+        }
         super.init(PanelInk.page)
         networkTabs.target = self; networkTabs.action = #selector(changeNetworkPage)
         networkTabs.segmentStyle = .rounded
@@ -93,8 +106,6 @@ private final class DashboardScreen: PanelView {
         networkCopy.target = self; networkCopy.action = #selector(copyNetwork)
         networkCopy.setAccessibilityLabel("Copy connection JSON")
         networkCopy.toolTip = "Copy the current connection as JSON. It can contain local addresses, DNS servers and your Wi-Fi network name."
-        networkDetail.onSpeedRunningChange = { [weak self] in self?.onSpeedRunningChange?() }
-        networkDetail.onResize = { [weak self] in self?.needsLayout = true }
         host.stringValue = machine
         host.toolTip = machine
         scroll.identifier = .init("Dashboard scroll area")
@@ -110,35 +121,91 @@ private final class DashboardScreen: PanelView {
             range.setToolTip(label, forSegment: i)
         }
         range.target = self; range.action = #selector(rangeChanged)
-        rangeLabel.alignment = .right
-        for v in [rail, heading, host, range, rangeLabel, networkTabs, networkTime, networkRefresh, networkCopy, scroll] as [NSView] { addSubview(v) }
-        for v in [strip, core, links, cooling, process, memoryCard, networkCard, networkDetail] as [NSView] { canvas.addSubview(v) }
+        peaksButton.image = NSImage(systemSymbolName:"mountain.2", accessibilityDescription:nil)
+        peaksButton.setAccessibilityLabel("Jump to peak")
+        peaksButton.toolTip = "Jump to a peak across all charts in the selected range"
+        peaksButton.action = #selector(showPeaks)
+        resume.image = NSImage(systemSymbolName:"arrow.uturn.backward", accessibilityDescription:nil)
+        resume.setAccessibilityLabel("Return to live readings")
+        resume.toolTip = "Clear the pinned time (Esc)"
+        resume.action = #selector(returnToLive)
+        resume.isHidden = true
+        for button in [peaksButton, resume] {
+            button.bezelStyle = .rounded
+            button.target = self
+            button.imagePosition = .imageLeading
+            button.font = .systemFont(ofSize:12,weight:.medium)
+        }
+        rail.peakList.onJump = { [weak self] peak in self?.jump(to: peak) }
+        for v in [rail, heading, host, range, peaksButton, resume, networkTabs, networkTime, networkRefresh, networkCopy, scroll] as [NSView] { addSubview(v) }
+        for v in [strip, memoryCard, networkCard] as [NSView] { canvas.addSubview(v) }
         for c in cards { canvas.addSubview(c) }
         networkCard.target = self
         networkCard.action = #selector(openNetwork)
-        let meaning = "Physical network interfaces. Download and upload include traffic on the local network and the internet."
-        links.toolTip = meaning
-        plots[.network]?.toolTip = meaning
-        for kind in [ScopeKind.utilization, .cpu, .ram, .disk, .network, .temperature, .power] {
-            if let plot = plots[kind] { canvas.addSubview(plot) }
-        }
         choose(.overview)
     }
     required init?(coder: NSCoder) { fatalError() }
+    @objc private func showPeaks() {
+        let menu = NSMenu(title:"Peaks in view")
+        for peak in peaks {
+            let item = menu.addItem(withTitle:peak.label, action:#selector(choosePeak(_:)), keyEquivalent:"")
+            item.representedObject = peak
+            item.target = self
+        }
+        menu.popUp(positioning:nil, at:.init(x:peaksButton.frame.minX,y:peaksButton.frame.maxY+4), in:self)
+    }
+    @objc private func choosePeak(_ sender: NSMenuItem) {
+        if let peak = sender.representedObject as? HistoryPeak { jump(to:peak) }
+    }
+    private func jump(to peak: HistoryPeak) {
+        guard let kind = active.first(where: { $0.traces.contains(peak.metric) }), let plot = plots[kind] else { return }
+        plot.reveal(peak.metric)
+        plot.pin(peak.date)
+        plot.scrollToVisible(plot.bounds)
+    }
+    @objc private func returnToLive() {
+        inspect(nil, pinned:false, from:nil)
+        window?.makeFirstResponder(nil)
+    }
+    private func inspect(_ date: Date?, pinned lock: Bool, from source: ScopeKind?) {
+        let next = lock ? date : nil
+        if next != pinned {
+            pinned = next
+            rail.peakList.highlight(next)
+            host.stringValue = next.map { "Pinned   " + PanelValue.shortDate.string(from:$0) + "  ·  " + PanelValue.clock.string(from:$0) } ?? machine
+            host.textColor = next == nil ? PanelInk.muted : PanelInk.accent
+            host.toolTip = next == nil ? machine : "Chart values show the pinned time. Summary cards stay live."
+            if resume.isHidden != (next == nil) { needsLayout = true }
+        }
+        for kind in active where kind != source { plots[kind]?.follow(date, pinned:lock) }
+    }
+    private func clearPeaks() {
+        inspect(nil, pinned:false, from:nil)
+        peaks.removeAll()
+        peaksButton.isEnabled = false
+        rail.peakList.update([],range:"")
+    }
     private func styleNetworkPage() {
         let traffic = !detailedNetwork
         networkTabs.isHidden = section != .network
         networkRefresh.isHidden = traffic || networkPage == .speedTest
         networkTime.isHidden = networkRefresh.isHidden
         networkCopy.isHidden = networkRefresh.isHidden
-        networkDetail.isHidden = traffic
+        if !traffic && networkDetail == nil {
+            let detail = makeNetworkDetail()
+            detail.onSpeedRunningChange = { [weak self] in self?.onSpeedRunningChange?() }
+            detail.onResize = { [weak self] in self?.needsLayout = true }
+            canvas.addSubview(detail)
+            networkDetail = detail
+        }
+        networkDetail?.isHidden = traffic
         if section == .network {
-            range.isHidden = !traffic; rangeLabel.isHidden = !traffic
+            range.isHidden = !traffic
             strip.isHidden = !traffic; links.isHidden = !traffic
             for c in cards { c.isHidden = !traffic }
             plots[.network]?.isHidden = !traffic
         }
-        networkDetail.show(section == .network ? networkPage : .traffic)
+        networkDetail?.show(section == .network ? networkPage : .traffic)
     }
     func applyNetwork(_ snapshot: NetworkSnapshot?) {
         networkSnapshot = snapshot
@@ -146,7 +213,7 @@ private final class DashboardScreen: PanelView {
         networkCopy.title = "Copy connection JSON"
         networkTime.stringValue = snapshot.map { "Updated " + PanelValue.clock.string(from:$0.sampledAt) } ?? "Reading connection…"
         networkRefresh.toolTip = snapshot.map { "Last updated " + PanelValue.clock.string(from:$0.sampledAt) } ?? "Refresh connection details"
-        networkDetail.apply(snapshot)
+        networkDetail?.apply(snapshot)
     }
     @objc private func copyNetwork() {
         guard let networkSnapshot else { return }
@@ -160,6 +227,7 @@ private final class DashboardScreen: PanelView {
     }
     @objc private func refreshNetwork() { onRefreshNetwork?() }
     @objc private func changeNetworkPage() {
+        clearPeaks()
         styleNetworkPage()
         scroll.contentView.scroll(to:.zero)
         scroll.reflectScrolledClipView(scroll.contentView)
@@ -168,6 +236,7 @@ private final class DashboardScreen: PanelView {
     }
     @objc private func openNetwork() { rail.onSelect?(.network) }
     @objc private func rangeChanged() {
+        clearPeaks()
         UserDefaults.standard.set(range.selectedSegment, forKey: "chartRange")
         onRange?()
     }
@@ -176,6 +245,7 @@ private final class DashboardScreen: PanelView {
         changeNetworkPage()
     }
     func choose(_ section: DashboardSection) {
+        clearPeaks()
         self.section = section
         networkTabs.selectedSegment = NetworkPage.traffic.rawValue
         scroll.contentView.scroll(to:.zero)
@@ -189,10 +259,32 @@ private final class DashboardScreen: PanelView {
         case .sensors: active = [.temperature,.power]
         case .processes: active = []
         }
-        for (kind, plot) in plots { plot.isHidden = !active.contains(kind) }
-        range.isHidden = active.isEmpty; rangeLabel.isHidden = active.isEmpty
-        core.isHidden = section != .compute; links.isHidden = section != .io && section != .network; cooling.isHidden = section != .sensors
-        process.isHidden = section != .processes
+        for kind in active where plots[kind] == nil {
+            let plot = ScopePanel(kind)
+            if kind == .network { plot.toolTip = Self.linkHelp }
+            plot.onInspection = { [weak self] time, lock in
+                self?.inspect(time, pinned:lock, from:kind)
+            }
+            canvas.addSubview(plot)
+            plots[kind] = plot
+        }
+        for (kind, plot) in plots {
+            plot.isHidden = !active.contains(kind)
+            if plot.isHidden { plot.discardHistory() }
+        }
+        range.isHidden = active.isEmpty
+        detailPanel?.isHidden = true
+        switch section {
+        case .compute: detailPanel = core
+        case .io, .network: detailPanel = links
+        case .sensors: detailPanel = cooling
+        case .processes: detailPanel = process
+        case .overview: detailPanel = nil
+        }
+        if let detailPanel {
+            if detailPanel.superview == nil { canvas.addSubview(detailPanel) }
+            detailPanel.isHidden = false
+        }
         strip.isHidden = section == .processes
         memoryCard.isHidden = section != .overview && section != .compute
         for card in cards { card.isHidden = false }
@@ -226,15 +318,21 @@ private final class DashboardScreen: PanelView {
         let width = max(1,bounds.width - left - margin)
         let rangeWidth: CGFloat = width < 550 ? 134 : 160
         let rangeLeft = left + width - rangeWidth
-        rangeLabel.isHidden = range.isHidden || width < 610
-        let reserved = !range.isHidden ? rangeWidth + (rangeLabel.isHidden ? 0 : 65) : (networkCopy.isHidden ? 0 : 185)
+        let iconOnly = width < 610
+        let actionWidth: CGFloat = iconOnly ? 36 : 87
+        peaksButton.isHidden = range.isHidden || pinned != nil
+        resume.isHidden = range.isHidden || pinned == nil
+        for button in [peaksButton, resume] {
+            button.imagePosition = iconOnly ? .imageOnly : .imageLeading
+            button.frame = NSRect(x:rangeLeft-actionWidth-8, y:31, width:actionWidth, height:31)
+        }
+        let reserved = !range.isHidden ? rangeWidth+actionWidth+8 : (networkCopy.isHidden ? 0 : 185)
         let headingWidth = max(1,width-reserved-10)
         heading.font = PanelInk.fittedFont(heading.stringValue, width:headingWidth, size:compact ? 25 : 29,
                                            minimum:19, mono:false, weight:.bold)
         heading.frame = NSRect(x:left-1, y:15, width:headingWidth, height:36)
         host.font = PanelInk.fittedFont(host.stringValue, width:headingWidth-5, size:12.5, minimum:10, mono:false, weight:.regular)
         host.frame = NSRect(x:left, y:52, width:headingWidth, height:19)
-        rangeLabel.frame = NSRect(x:rangeLeft-66, y:38, width:56, height:18)
         range.frame = NSRect(x:rangeLeft, y:31, width:rangeWidth, height:31)
 
         let headerHeight: CGFloat = section == .network ? 126 : 86
@@ -258,7 +356,7 @@ private final class DashboardScreen: PanelView {
         let x = margin
         let w = max(1,scroll.contentSize.width - 2*margin)
         let gap: CGFloat = 12
-        if detailedNetwork {
+        if detailedNetwork, let networkDetail {
             let height = networkDetail.height(at:w)
             networkDetail.frame = NSRect(x:x,y:0,width:w,height:height)
             canvas.setFrameSize(NSSize(width:scroll.contentSize.width,height:max(scroll.contentSize.height,height+margin)))
@@ -347,13 +445,25 @@ private final class DashboardScreen: PanelView {
     }
     func chart(_ time: ScopeTimeline, sample: SystemSample, interval: TimeInterval) {
         guard !detailedNetwork else { return }
-        for kind in active { plots[kind]?.update(time) }
+        if let pinned, pinned < time.start || pinned > time.end {
+            inspect(nil, pinned:false, from:nil)
+        }
+        for kind in active {
+            plots[kind]?.update(time)
+            if let pinned { plots[kind]?.follow(pinned, pinned:true) }
+        }
+        let groups = active.compactMap { plots[$0]?.peaks }
+        peaks = groups.flatMap { $0 }
+        peaksButton.isEnabled = !peaks.isEmpty
+        let leaders = groups.compactMap(\.first)
+        let secondary = groups.flatMap { $0.dropFirst() }
+        rail.peakList.update(leaders + secondary, range:range.label(forSegment:range.selectedSegment) ?? "")
         for card in cards where !card.isHidden { card.trend(time) }
         if section == .network {
-            let down = time.points.compactMap(\.networkInBytesPerSecond).max()
-            let up = time.points.compactMap(\.networkOutBytesPerSecond).max()
+            let down = peaks.first { $0.metric == .receive }?.value ?? "—"
+            let up = peaks.first { $0.metric == .send }?.value ?? "—"
             let count = sample.detail.map { String($0.interfaces.count) } ?? "—"
-            strip.put([("Peak download in view",PanelValue.rate(down)),("Peak upload in view",PanelValue.rate(up)),
+            strip.put([("Peak download in view",down),("Peak upload in view",up),
                        ("Physical interfaces",count),("Sample interval",PanelValue.n(interval,0)+" s")])
             strip.toolTip = "Peaks are the highest plotted values in the selected history range."
         } else { strip.toolTip = nil }
@@ -433,7 +543,9 @@ final class DashboardController: NSWindowController {
     private let screen: DashboardScreen
     private let readNetwork: () -> NetworkSnapshot
     private let networkQueue = DispatchQueue(label:"F1NCH.connection",qos:.utility)
-    private var networkTimer: Timer?
+    private var monitoringNetwork = false
+    private var transferTimer: Timer?
+    private var lastRouteRead: TimeInterval?
     private var closing = false
     private var networkRead: DispatchWorkItem?
     private var networkGeneration = 0
@@ -460,11 +572,16 @@ final class DashboardController: NSWindowController {
         super.init(window:w)
         w.contentView = screen
         screen.rail.onSelect = { [weak self] section in self?.showSection(section) }
-        screen.onRange = { [weak self] in self?.updateHistory() }
+        screen.onRange = { [weak self] in
+            guard let self else { return }
+            self.updateHistory()
+            self.onSectionChange?(self.currentSection)
+        }
         screen.onSpeedRunningChange = { [weak self] in self?.networkVisibilityChanged() }
         screen.onRefreshNetwork = { [weak self] in self?.requestNetwork() }
         screen.onNetworkPage = { [weak self] in
             guard let self else { return }
+            self.networkVisibilityChanged()
             if let latest = self.latest {
                 self.screen.update(latest, interval:self.interval)
                 self.updateHistory()
@@ -488,16 +605,25 @@ final class DashboardController: NSWindowController {
     }
 
     @objc private func networkVisibilityChanged() {
-        guard !closing, currentSection == .network, let w = window else { stopNetwork(); return }
+        guard !closing, screen.detailedNetwork, let w = window else { stopNetwork(); return }
         let visible = w.isVisible && !w.isMiniaturized && !NSApp.isHidden && w.occlusionState.contains(.visible)
         // A manual transfer keeps its route check alive until completion or cancellation.
         guard visible || screen.speedIsRunning else { stopNetwork(); return }
-        guard networkTimer == nil else { return }
-        let timer = Timer(timeInterval:10,repeats:true) { [weak self] _ in self?.requestNetwork() }
-        timer.tolerance = 1
-        networkTimer = timer
-        RunLoop.main.add(timer,forMode:.common)
-        requestNetwork()
+        if !monitoringNetwork {
+            monitoringNetwork = true
+            requestNetwork()
+        }
+        // Passive details ride the existing sample tick. Only a running
+        // measurement needs independent route checks while minimized.
+        if screen.speedIsRunning && transferTimer == nil {
+            let timer = Timer(timeInterval:10,repeats:true) { [weak self] _ in self?.requestNetwork() }
+            timer.tolerance = 1
+            transferTimer = timer
+            RunLoop.main.add(timer,forMode:.common)
+        } else if !screen.speedIsRunning {
+            transferTimer?.invalidate()
+            transferTimer = nil
+        }
     }
     @objc private func windowClosing() {
         closing = true
@@ -505,21 +631,24 @@ final class DashboardController: NSWindowController {
         stopNetwork()
     }
     private func stopNetwork() {
-        guard networkTimer != nil else { return }
-        networkTimer?.invalidate()
-        networkTimer = nil
+        guard monitoringNetwork else { return }
+        monitoringNetwork = false
+        transferTimer?.invalidate()
+        transferTimer = nil
+        lastRouteRead = nil
         networkRead?.cancel()
         networkRead = nil
         networkGeneration += 1
         screen.applyNetwork(nil)
     }
     private func requestNetwork() {
-        guard networkTimer != nil, networkRead == nil else { return }
+        guard monitoringNetwork, networkRead == nil else { return }
+        lastRouteRead = ProcessInfo.processInfo.systemUptime
         let generation = networkGeneration, reader = readNetwork
         let job = DispatchWorkItem { [weak self] in
             let next = reader()
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.networkGeneration == generation, self.networkTimer != nil else { return }
+                guard let self, self.networkGeneration == generation, self.monitoringNetwork else { return }
                 self.networkRead = nil
                 self.screen.applyNetwork(next)
             }
@@ -527,7 +656,7 @@ final class DashboardController: NSWindowController {
         networkRead = job
         networkQueue.async(execute:job)
     }
-    deinit { networkTimer?.invalidate(); networkRead?.cancel() }
+    deinit { transferTimer?.invalidate(); networkRead?.cancel() }
     @objc private func displayChanged() {
         guard let display = window?.screen ?? NSScreen.main else { return }
         fit(to:display.visibleFrame)
@@ -572,11 +701,30 @@ final class DashboardController: NSWindowController {
         showSection(.network)
         screen.selectSpeedTest()
     }
+    var chartDuration: TimeInterval {
+        let ranges: [TimeInterval] = [600, 3600, 86400]
+        return ranges[max(0,min(ranges.count-1,screen.range.selectedSegment))]
+    }
+    func releaseChartData() {
+        history.removeAll()
+        for plot in screen.plots.values { plot.discardHistory() }
+    }
+    func updateInterval(_ seconds: Double) {
+        interval = seconds
+        if let latest { screen.update(latest, interval:interval) }
+    }
+    func updateSensors(_ sample: SystemSample) {
+        latest = sample
+        screen.cooling.update(sample.detail)
+    }
+    func stopActiveTests() { screen.stopActiveTests() }
     func findProcess() {
         showSection(.processes)
         screen.process.focusSearch()
     }
     func refresh(sample: SystemSample, history: [SystemSample], interval: TimeInterval) {
+        if monitoringNetwork, !screen.speedIsRunning, let lastRouteRead,
+           ProcessInfo.processInfo.systemUptime - lastRouteRead >= 9.9 { requestNetwork() }
         latest = sample
         self.history = needsChartHistory ? history : []
         self.interval = interval
@@ -586,9 +734,7 @@ final class DashboardController: NSWindowController {
     }
     private func updateHistory() {
         guard needsChartHistory, let latest else { return }
-        let ranges: [TimeInterval] = [600,3600,86400]
-        let index = max(0,min(ranges.count-1,screen.range.selectedSegment))
-        screen.chart(ScopeTimeline(points:history,end:latest.timestamp,range:ranges[index],interval:interval),
+        screen.chart(ScopeTimeline(points:history,end:latest.timestamp,range:chartDuration,interval:interval),
                      sample:latest, interval:interval)
     }
 }

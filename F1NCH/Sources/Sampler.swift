@@ -78,7 +78,7 @@ final class Sampler {
     private let secondsPerTick: Double
     private var previousClock: (active: UInt64, continuous: UInt64)?
     private let processorTelemetry = ProcessorTelemetry()
-    private let slowTelemetry = SlowTelemetry()
+    private var slowTelemetry = SlowTelemetry()
     private var previousDisks = [UInt64: ByteCounts]()
     private var previousInterfaces = [String: ByteCounts]()
     private var previousProcesses = [Int32: ProcessClock]()
@@ -94,10 +94,16 @@ final class Sampler {
         mach_port_deallocate(mach_task_self_, host)
     }
 
-    func sample(includeProcesses: Bool = true, allProcesses: Bool = false) -> SystemSample {
+    func sensorInventory() -> [HardwareSensorReading] { slowTelemetry.sensorInventory() }
+    func releaseSensorInventory() { slowTelemetry.releaseSensorInventory() }
+
+    func sample(includeProcesses: Bool = true, allProcesses: Bool = false,
+                includeSensorInventory: Bool = true) -> SystemSample {
         let now = mach_absolute_time()
         let continuousNow = mach_continuous_time()
         let seconds = Self.rateInterval(active: now, continuous: continuousNow, previous: previousClock, secondsPerTick: secondsPerTick)
+        // Even a short sleep can replace hardware services without a missed timer tick.
+        if previousClock != nil && seconds == nil { slowTelemetry = SlowTelemetry() }
         previousClock = (now, continuousNow)
         let timestamp = Date()
 
@@ -107,24 +113,29 @@ final class Sampler {
         let gpu = gpuUsage()
         let usedMemory = memoryUsed(detail: &detail)
         detail.memoryPressure = systemMemoryPressure()
-        slowTelemetry.update(uptime: uptime, detail: &detail)
+        slowTelemetry.update(uptime: uptime, detail: &detail, includeSensorInventory: includeSensorInventory)
         let swap = swapUsed()
         let disks = diskCounters()
-        let diskRates = rates(current: disks, previous: previousDisks, seconds: seconds)
+        var diskRates = TransferRates()
+        for (key, counters) in disks {
+            diskRates.add(deviceRate(counters, old: previousDisks[key], seconds: seconds))
+        }
         previousDisks = disks
         let interfaces = networkCounters()
-        let networkRates = rates(current: interfaces, previous: previousInterfaces, seconds: seconds)
+        var networkRates = TransferRates()
         detail.interfaces = interfaces.map { name, counters in
             let rate = deviceRate(counters, old: previousInterfaces[name], seconds: seconds)
+            networkRates.add(rate)
             return InterfaceUsage(name: name, inBytesPerSecond: rate?.input, outBytesPerSecond: rate?.output)
-        }.sorted {
+        }
+        detail.interfaces.sort {
             let lhs = ($0.inBytesPerSecond ?? 0) + ($0.outBytesPerSecond ?? 0)
             let rhs = ($1.inBytesPerSecond ?? 0) + ($1.outBytesPerSecond ?? 0)
             return lhs == rhs ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : lhs > rhs
         }
         previousInterfaces = interfaces
         let processList = includeProcesses ? scanProcesses(all: allProcesses) : .empty
-        if !includeProcesses { resetProcessTiming() }
+        if !includeProcesses && previousProcessTime != nil { resetProcessTiming() }
 
         var loads = [Double](repeating: 0, count: 3)
         let loadCount = getloadavg(&loads, Int32(loads.count))
@@ -133,7 +144,7 @@ final class Sampler {
             memoryUsedBytes: usedMemory, memoryTotalBytes: physicalMemory, swapUsedBytes: swap,
             diskReadBytesPerSecond: diskRates.input, diskWriteBytesPerSecond: diskRates.output,
             networkInBytesPerSecond: networkRates.input, networkOutBytesPerSecond: networkRates.output,
-            loadAverage: Array(loads.prefix(max(0, Int(loadCount)))),
+            loadAverage: loadCount == loads.count ? loads : Array(loads.prefix(max(0, Int(loadCount)))),
             processes: processList.rows, readableProcessCount: processList.readable,
             listedProcessCount: processList.listed, detail: detail
         )
@@ -174,11 +185,14 @@ final class Sampler {
     }
 
     private func gpuUsage() -> Double? {
-        let readings = registryProperties(deviceClass: "IOAccelerator", key: "PerformanceStatistics")
-        return readings.compactMap { Self.gpuPercent($0.properties) }.max()
+        var peak: Double?
+        registryProperties(deviceClass: "IOAccelerator", key: "PerformanceStatistics") { _, properties in
+            if let value = Self.gpuPercent(properties) { peak = max(peak ?? value, value) }
+        }
+        return peak
     }
 
-    static func gpuPercent(_ properties: [String: Any]) -> Double? {
+    static func gpuPercent(_ properties: NSDictionary) -> Double? {
         // Some Intel integrated drivers report the same per-device metric as GPU Activity(%).
         for key in ["Device Utilization %", "GPU Activity(%)"] {
             if let value = (properties[key] as? NSNumber)?.doubleValue, (0...100).contains(value) { return value }
@@ -188,22 +202,23 @@ final class Sampler {
 
     private func diskCounters() -> [UInt64: ByteCounts] {
         var devices = [UInt64: ByteCounts]()
-        for entry in registryProperties(deviceClass: "IOBlockStorageDriver", key: "Statistics") {
-            if let read = entry.properties["Bytes (Read)"] as? NSNumber,
-               let written = entry.properties["Bytes (Write)"] as? NSNumber {
-                devices[entry.id] = ByteCounts(input: read.uint64Value, output: written.uint64Value)
+        registryProperties(deviceClass: "IOBlockStorageDriver", key: "Statistics") { id, properties in
+            if let read = properties["Bytes (Read)"] as? NSNumber,
+               let written = properties["Bytes (Write)"] as? NSNumber {
+                devices[id] = ByteCounts(input: read.uint64Value, output: written.uint64Value)
             }
         }
         return devices
     }
 
-    private func registryProperties(deviceClass: String, key: String) -> [(id: UInt64, properties: [String: Any])] {
+    // Re-enumerate hot-pluggable devices. Read the keys in place instead of
+    // bridging and retaining a full Swift dictionary for every driver.
+    private func registryProperties(deviceClass: String, key: String, visit: (UInt64, NSDictionary) -> Void) {
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(deviceClass), &iterator) == KERN_SUCCESS else {
-            return []
+            return
         }
         defer { IOObjectRelease(iterator) }
-        var results = [(id: UInt64, properties: [String: Any])]()
         while true {
             let device = IOIteratorNext(iterator)
             guard device != 0 else { break }
@@ -211,11 +226,10 @@ final class Sampler {
             var id: UInt64 = 0
             if IORegistryEntryGetRegistryEntryID(device, &id) == KERN_SUCCESS,
                let value = IORegistryEntryCreateCFProperty(device, key as CFString, kCFAllocatorDefault, 0),
-               let properties = value.takeRetainedValue() as? [String: Any] {
-                results.append((id, properties))
+               let properties = value.takeRetainedValue() as? NSDictionary {
+                visit(id, properties)
             }
         }
-        return results
     }
 
     private func networkCounters() -> [String: ByteCounts] {
@@ -242,15 +256,20 @@ final class Sampler {
         return (Double(value.input - old.input) / seconds, Double(value.output - old.output) / seconds)
     }
 
-    private func rates<Key>(current: [Key: ByteCounts], previous: [Key: ByteCounts], seconds: Double?) -> (input: Double?, output: Double?) {
-        let matched = current.compactMap { deviceRate($0.value, old: previous[$0.key], seconds: seconds) }
-        guard !matched.isEmpty else { return (nil, nil) }
-        return (matched.reduce(0) { $0 + $1.input }, matched.reduce(0) { $0 + $1.output })
+    private struct TransferRates {
+        var input: Double?
+        var output: Double?
+
+        mutating func add(_ rate: (input: Double, output: Double)?) {
+            guard let rate else { return }
+            input = (input ?? 0) + rate.input
+            output = (output ?? 0) + rate.output
+        }
     }
 
     func resetProcessTiming() {
         previousProcessTime = nil
-        previousProcesses.removeAll(keepingCapacity: true)
+        previousProcesses.removeAll()
     }
 
     func scanProcesses(all: Bool) -> ProcessSnapshot {

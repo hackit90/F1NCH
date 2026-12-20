@@ -74,10 +74,11 @@ test(day.count == 1441, "48 hours compacts to 24 hours")
 test(day.allSatisfy { $0.processes.isEmpty && $0.readableProcessCount == 0 }, "process lists dropped in memory")
 test(!String(decoding: try! Data(contentsOf: fullFile), as: UTF8.self).contains(marker), "sensitive name absent")
 full = nil
-let fullReload = History(file: fullFile)
+// Anchor the retained horizon so the test is stable across a wall-clock minute.
+let fullReload = History(file: fullFile, now: base)
 test(fullReload.loadWarning == nil, "24 hours data reload")
 day = fullReload.values(at: base)
-test(day.count >= 1440 && day.count <= 1441, "24 hours stay bounded after reload")
+test(day.count == 1441, "24 hours include both boundaries after reload")
 let startTime = Date()
 for _ in 0..<100 { _ = fullReload.values(at: base) }
 print("PASS full-day reload and redaction. Chart snapshot mean = \(-startTime.timeIntervalSinceNow * 10) ms; DB = \((try Data(contentsOf: fullFile)).count) bytes")
@@ -154,3 +155,83 @@ test(afterUpgrade.cpuPercent == 15 && afterUpgrade.detail?.cpuUserPercent == 12 
 test(afterUpgrade.detail?.wiredBytes == 64_000 && afterUpgrade.detail?.compressedBytes == 32_000, "byte counts retain their numeric values")
 test(afterUpgrade.detail?.cpuTemperatureCelsius == 49 && afterUpgrade.detail?.gpuTemperatureCelsius == nil, "sensor history preserves missing values")
 print("PASS upgrade from a v1 minute and optional sensor trends")
+
+// An unreadable row outside a requested range makes accidental full-day decoding
+// observable without exposing any internal counters in the production app.
+func executeSQL(_ sql: String, file: URL) {
+    var db: OpaquePointer?
+    test(sqlite3_open(file.path, &db) == SQLITE_OK, "open isolated database")
+    defer { sqlite3_close(db) }
+    test(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK, "edit isolated database")
+}
+let oldKey = Int64(base.timeIntervalSince1970 / 60) - 120
+executeSQL("""
+    CREATE TABLE original AS SELECT * FROM minute_v1 WHERE minute = \(oldKey);
+    UPDATE minute_v1 SET payload=x'7b' WHERE minute = \(oldKey);
+    """, file: fullFile)
+let cold = History(file: fullFile, now: base)
+test(cold.values(at: base, duration: 600).count == 11 && cold.loadWarning == nil,
+     "a menu-bar seed must not decode rows from two hours ago")
+let hour = cold.values(at: base, duration: 3600)
+test(hour.count == 61 && cold.loadWarning == nil, "requesting an hour reads only that hour")
+let damagedDay = cold.values(at: base)
+test(damagedDay.count == day.count-1 && cold.loadWarning != nil, "report damage once its range is requested")
+executeSQL("INSERT OR REPLACE INTO minute_v1 SELECT * FROM original; DROP TABLE original", file: fullFile)
+test(cold.values(at: base).count == damagedDay.count, "warm snapshots reuse the decoded archive")
+cold.releaseChartCache()
+test(cold.values(at: base).count == day.count, "a released archive reads the repaired copy from disk")
+let beginSeed = Date()
+for _ in 0..<20 {
+    let tray = History(file: fullFile, now: base)
+    test(tray.values(at: base, duration: 600).count == 11, "menu seed preserves the lower boundary")
+}
+print("PASS bounded reads, lazy corruption handling, warm archive reuse and release. Mean cold ten-minute seed = \(-beginSeed.timeIntervalSinceNow * 50) ms")
+
+// Count actual writes, including replacements, during normal sampling and shutdown.
+let flushFile = directory.appendingPathComponent("flush.sqlite3")
+let rolling = History(file: flushFile)
+let initial = base.addingTimeInterval(-90 * 60)
+rolling.append(sample(initial, 20, nil))
+try rolling.save(completedOnly: true)
+test(!FileManager.default.fileExists(atPath: flushFile.path), "do not write a pending minute")
+rolling.append(sample(initial.addingTimeInterval(5), 40, nil))
+rolling.append(sample(initial.addingTimeInterval(60), 1, nil))
+try rolling.save(completedOnly: true)
+let committed = History(file: flushFile).values(at: base)
+test(committed.count == 1 && committed.first?.cpuPercent == 30, "only a completed minute is durable before quit")
+executeSQL("""
+    CREATE TABLE writes (minute INTEGER PRIMARY KEY);
+    CREATE TRIGGER count_writes AFTER INSERT ON minute_v1 BEGIN
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM writes WHERE minute = new.minute)
+            THEN RAISE(ABORT,'duplicate write') END;
+        INSERT INTO writes VALUES (new.minute);
+    END;
+    """, file: flushFile)
+for minute in 1...90 {
+    let time = initial.addingTimeInterval(Double(60*minute))
+    if minute > 1 { rolling.append(sample(time, Double(minute), nil)) }
+    try rolling.save(completedOnly: true)
+    rolling.append(sample(time.addingTimeInterval(10), Double(minute), nil))
+    try rolling.save(completedOnly: true)
+    let points = rolling.values(at: time.addingTimeInterval(10), duration: 3600)
+    test(points.map(\.timestamp) == points.map(\.timestamp).sorted(), "rolling chart is ordered")
+    test(points.last?.cpuPercent == Double(minute), "latest sample visible before flush")
+    if minute == 70 { rolling.releaseChartCache() }
+    if minute > 60 {
+        test(points.first?.cpuPercent == Double(minute-59), "steady hour expires the correct boundary")
+    }
+}
+try rolling.save()
+try rolling.save()
+let rolled = History(file: flushFile).values(at: base.addingTimeInterval(10))
+test(rolled.count == 91 && rolled.last?.cpuPercent == 90, "normal quit retains the final partial minute")
+executeSQL("DROP TRIGGER count_writes", file: flushFile)
+let jump = base.addingTimeInterval(3 * 3600)
+rolling.append(sample(jump, 95, 1))
+test(rolling.values(at: jump, duration: 3600).count == 1, "sleep does not add points to the warm chart")
+test(rolling.values(at: jump).count == 92, "expanding after a gap recovers earlier minutes")
+rolling.append(sample(base.addingTimeInterval(20), 50, nil))
+try rolling.save()
+let rolledBack = History(file: flushFile).values(at: base.addingTimeInterval(20))
+test(rolledBack.count == 91 && rolledBack.last?.cpuPercent == 50, "cross-window rollback drops future points")
+print("PASS exactly one write per completed minute, partial flush, range changes, rolling cache, sleep and rollback")

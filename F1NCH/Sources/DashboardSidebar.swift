@@ -78,6 +78,7 @@ private final class RailButton: NSButton {
 }
 
 final class Rail: PanelView {
+    let peakList = PeakList()
     private let nav = DashboardSection.allCases.map { RailButton($0.name, symbol: $0.symbol, section: $0) }
     private let appearanceButton = RailButton("Appearance", symbol: "circle.lefthalf.filled")
     private let options = RailButton("Options", symbol: "slider.horizontal.3")
@@ -102,7 +103,7 @@ final class Rail: PanelView {
         options.target = self
         options.action = #selector(showOptions)
         options.toolTip = "Monitor options, menu bar readouts and export"
-        for view in [brand, live, stamp, dot, appearanceButton, options] as [NSView] { addSubview(view) }
+        for view in [brand, live, stamp, dot, appearanceButton, options, peakList] as [NSView] { addSubview(view) }
         updateAppearanceHint()
         dot.isHidden = true
     }
@@ -156,6 +157,8 @@ final class Rail: PanelView {
             b.compact = compact
             b.frame = .init(x: padding, y: start+CGFloat(i)*step, width: width-2*padding, height: step-5)
         }
+        peakList.isHidden = compact || bottom < 668 || !peakList.hasPeaks
+        peakList.frame = .init(x:14, y:396, width:width-28, height:146)
         let base = bottom - (small ? 45 : 55)
         let showStamp = !compact && !small
         live.isHidden = compact

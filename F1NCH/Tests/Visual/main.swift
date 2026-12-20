@@ -268,6 +268,30 @@ enum Surface {
         try await watch("Dark appearance · system overview", 3) {
             MonitorAppearance.dark.apply()
         }
+        try await watch("Jump to peak CPU and inspect all three charts", 3.3) {
+            try press("Jump to peak CPU", in:page)
+            let charts = descendants(page).compactMap { $0 as? ScopePanel }.filter { !$0.isHiddenOrHasHiddenAncestor }
+            let times = charts.compactMap { chart -> String? in
+                let text = chart.accessibilityValue() as? String ?? ""
+                guard let match = text.range(of:"Selected at ") else { return nil }
+                return String(text[match.upperBound...].prefix(8))
+            }
+            try check(times.count == 3 && Set(times).count == 1, "All three charts inspect one exact peak time")
+        }
+        try await watch("Resume the live overview", 2.0) {
+            try press("Return to live readings", in:page)
+            try check(!allVisibleText().contains("Selected at "), "All charts left the pinned time")
+        }
+        try await watch("Isolate the GPU curve", 2.1) {
+            let chart = try element("Resource utilization history", in:page, as:ScopePanel.self)
+            try check(window.makeFirstResponder(chart), "Focus the overview chart")
+            try key(19, character:"2")
+            try check((chart.accessibilityValue() as? String)?.contains("Focused on GPU") == true, "Solo GPU")
+        }
+        try await watch("Restore all traces", 1.6) {
+            try key(53, character:"\u{1B}")
+            try check(!allVisibleText().contains("Focused on GPU"), "Escape clears solo")
+        }
         try await watch("About F1NCH · product icon and version", 2.8) {
             let existing = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
             NSApp.orderFrontStandardAboutPanel(nil)
@@ -382,6 +406,16 @@ enum Surface {
             guard let action = button.action else { throw VisualFailure("Status button has no action") }
             try check(button.sendAction(action, to: button.target), "Menu bar opens its panel")
             surface = .popover
+        }
+        for (index, label) in [(0, "one minute"), (1, "five minutes"), (2, "ten minutes")] {
+            try await watch("Panel history · " + label, 1.8) {
+                let panel = try panelWindow()
+                let tabs = try element("Panel history range", in: panel.contentView!, as: NSSegmentedControl.self)
+                tabs.selectedSegment = index
+                guard let action = tabs.action else { throw VisualFailure("Missing panel range action") }
+                try check(tabs.sendAction(action, to: tabs.target), "Panel range action")
+                try check(tabs.selectedSegment == index, "Panel retained the selected range")
+            }
         }
         try await watch("Open sensors from the power module", 2.5) {
             let panel = try panelWindow()

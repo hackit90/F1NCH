@@ -23,7 +23,7 @@ executable="$app/Contents/MacOS/F1NCH"
 slices=()
 for arch in arm64 x86_64; do
     slice="$stage/F1NCH-$arch"
-    /usr/bin/xcrun swiftc -O -swift-version 5 -sdk "$sdk" -target "${arch}-apple-macos${min_os}" Sources/*.swift -o "$slice"
+    /usr/bin/xcrun swiftc -O -whole-module-optimization -swift-version 5 -sdk "$sdk" -target "${arch}-apple-macos${min_os}" Sources/*.swift -o "$slice"
     slices+=("$slice")
 done
 /usr/bin/xcrun lipo -create "${slices[@]}" -output "$executable"
