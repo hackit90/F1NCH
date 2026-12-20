@@ -1,41 +1,85 @@
-# F1NCH 5.0 release checks
+# F1NCH 5.1 release checks
 
-Build 10 was tested on macOS.
+The comparison uses the installed 5.0 build 10 from `442c3d3` and the installed 5.1 build 11 from `8e60c57` on macOS.
 
-## Installed upgrade
+[Interactive comparison](../F1NCH-5.1-Performance.html) · [Run the measurements](Tests/Performance/README.md) · [Raw process counters](Tests/Performance/results)
 
-The disk image passed verification. Its read-only volume contained the Universal app, an Applications link, installation instructions and the optional network helper. A copy of the mounted app matched the source bundle on disk. The F1NCH mark is byte-identical to the Fluxfinch 4.1 bird.
+## Menu bar only
 
-The upgrade replaced Fluxfinch 4.1. The dashboard and menu bar opened and showed live CPU, GPU, memory and network readings after restart. After the first compact launch, the dashboard was restored to its previous size. A second launch retained its size and position.
+Each version ran twice from a fresh launch with all six menu bar graphs and values visible. Sampling stayed at ten seconds. The dashboard and panel stayed closed. The external meter sampled the app once per second. The table averages both runs for each version from second 5 to second 180. Each window included 17 scheduled updates.
 
-| Check | Result |
-| --- | --- |
-| Menu bar and sampling | The upgrade preserved the menu bar and sampling preferences. |
-| Start at Login | The setting survived a restart. A full logout and login was outside the test. |
-| System history | The SQLite integrity check passed. The rolling archive retained earlier readings. |
-| Network history | The archive remained byte-identical. Saved results appeared in the app and the updated helper. |
-| Live telemetry | The packaged executable returned sensor readings and fan speeds. |
-| Shortcut | Show Speed Test opened saved results and left the start action ready. No external bandwidth test ran. |
-
-## UI coverage
-
-The native test app used generated readings and a private test clipboard. Its recorder used ScreenCaptureKit for app windows and AppKit for the system-hosted status item. Both H.264 movies are 1440 × 960. Decoding every frame confirmed visible app content. The preview images in this repository come from these runs.
-
-| Recording in the local project folder | Scenes | Decoded frames | Duration |
+| Per 175 seconds | 5.0 | 5.1 | Change |
 | --- | ---: | ---: | ---: |
-| F1NCH-5.0-UI-Test.mp4 | 86 | 1,058 | 110.37 s |
-| F1NCH-5.0-Speed-Test.mp4 | 31 | 504 | 52.12 s |
+| Average CPU, one logical core | 0.209% | 0.155% | −25.9% |
+| CPU time | 365.1 ms | 270.7 ms | −25.9% |
+| Median physical footprint | 19.99 MiB | 14.55 MiB | −27.2% |
+| Median resident memory | 90.88 MiB | 72.54 MiB | −20.2% |
+| CPU energy | 70.2 mJ | 31.5 mJ | −55.1% |
+| Instructions | 1,033.3 million | 590.9 million | −42.8% |
+| Interrupt wakeups | 157.5 | 120.5 | −23.5% |
+| Disk writes | 162 KiB | 222 KiB | +37.0% |
 
-All six dashboard pages passed bounds, width and overlap checks at 570 × 430, 760 × 515, 910 × 600, 1039 × 680, 1040 × 680, 1060 × 692 and 1280 × 800. The tests also covered compact network subpages and the menu bar panel.
+**Write timing matters.** Version 5.0 wrote once in the first second, then twice in the measurement window. All three 5.1 writes fell inside the window. From second 0 to second 180 both versions averaged 222 KiB of disk writes. Logical writes over those 180 seconds increased from 162 to 212 KiB. The history tests check that a completed minute is saved once and that quitting saves a partial minute.
 
-The palette test checked the specified text and data colors against their card, chart, sidebar and reference menu backgrounds at a minimum contrast ratio of 4.5 to 1 in light, dark and both increased-contrast appearances. Actual translucent menu backgrounds depend on the desktop. The tests also exercised pinning samples, keyboard navigation, filtering, sorting, speed history, clipboard output, cancellation, offline states and reopening the app.
+## Optional Low power setting
 
-All eight command-line suites passed. They cover history storage, sample cadence, tray layouts, network snapshots, probes, loopback speed measurements, concurrent history writers and hardware sensors. Reproduction commands are in the [app guide](README.md#verification).
+In a separate menu-bar-only launch, the installed 5.1 app sampled every 30 seconds with the same six graphs and values. This single 175-second observation captured 5 scheduled updates. The comparison column averages the two normal 5.1 runs. A longer interval can miss short spikes. The sampling interval was restored after testing.
 
-## Distribution limits
+| F1NCH 5.1 | Every 10 seconds | Every 30 seconds |
+| --- | ---: | ---: |
+| Average CPU, one logical core | 0.155% | 0.052% |
+| CPU time | 270.7 ms | 91.0 ms |
+| Median physical footprint | 14.55 MiB | 14.47 MiB |
+| CPU energy | 31.5 mJ | 10.1 mJ |
+| Interrupt wakeups | 120.5 | 37.0 |
 
-The DMG contains arm64 and x86_64 code. Both slices declare macOS 13.0 and passed strict signature verification. The linker warned about a missing x86_64 slice in a Swift compatibility archive. Intel linking completed with no unresolved pack symbols. Cross-architecture execution, the oldest supported OS and physical battery hardware were outside this test.
+## Opening and closing the dashboard
 
-The local signature uses the hardened runtime. There was no Developer ID signing identity, and the build has no Apple notarization.
+These are single 60-second observations of each version, using the live overview with one hour of history. The last two columns measure the same process after closing the dashboard. A process that previously opened the dashboard can retain framework allocations and caches.
 
-The local release file is `F1NCH-5.0-universal.dmg`. Its SHA-256 digest is `83ea4a45bd1d47faaae63d572f4aa15934875700e11a2f83d9bd7f1cafedd4b7`.
+| Metric | 5.0 open | 5.1 open | 5.0 closed | 5.1 closed |
+| --- | ---: | ---: | ---: | ---: |
+| Average CPU, one logical core | 0.401% | 0.376% | 0.220% | 0.183% |
+| CPU time | 240.7 ms | 225.5 ms | 132.0 ms | 109.5 ms |
+| Median physical footprint | 72.88 MiB | 62.61 MiB | 48.17 MiB | 41.70 MiB |
+| Median resident memory | 144.88 MiB | 121.58 MiB | 147.84 MiB | 130.05 MiB |
+| CPU energy | 285.9 mJ | 197.9 mJ | 17.7 mJ | 12.1 mJ |
+| Interrupt wakeups | 100 | 89 | 65 | 57 |
+| Disk writes | 92 KiB | 92 KiB | 0 KiB | 64 KiB |
+
+Both dashboard windows included six updates. After closing, the 5.0 window captured five updates and 5.1 captured six. A 64 KiB disk write in 5.0 was already included in the first reading at second 1. The corresponding 5.1 write occurred at second 56. Both post-close recordings show 64 KiB if measured from second 0.
+
+During the live checks, selecting a CPU peak in the installed app pinned all three charts to the same time. Returning to live readings, opening the sensor inventory and displaying saved speed tests worked. No external transfer was initiated.
+
+## How to interpret these results
+
+The physical footprint and resident memory figures are separate views of memory use. Each is the median over the recorded window. The [XNU Recount energy counter](https://github.com/apple-oss-distributions/xnu/blob/main/doc/observability/recount.md) measures CPU energy attributed to the F1NCH process. Display power, WindowServer, other processes and whole-system energy are outside its scope. These measurements cannot predict battery life.
+
+The measurements ran sequentially under varying background load. Clock speed, network activity, history content and system load varied. The 5.0 energy measurements were 85.4 and 55.0 mJ. The 5.1 measurements were 31.0 and 32.0 mJ. The 5.0 overview stayed open longer before closing because the initial keyboard close command needed a retry through Accessibility. Treat the shorter window comparisons as observations from a single test environment. A longer randomized trial would better quantify variability.
+
+## Design decisions
+
+[Bjango’s iStat Menus overview](https://bjango.com/mac/istatmenus/) and [release history](https://register.bjango.com/mac/istatmenus/versionhistory/) informed the review of dense graphs, compact layouts and history controls. F1NCH focuses on inspecting a spike quickly. Peak Moments locates the highest readings, a shared time selection lines up the visible charts, and selecting a legend item isolates that series. The menu bar panel has its own 1, 5 and 10 minute ranges. This comparison covers F1NCH versions only.
+
+[Apple’s timer guidance](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/Timers.html) and [App Nap guidance](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/AppNap.html) informed scheduling and visibility checks. One collector serves the menu bar and dashboard. The app avoids redundant redraws, caches menu graphics by scale and appearance, shares hardware access and defers full sensor inventories, process scans and older history until needed. Closing a chart releases its extra history. The live menu bar continues to receive summary readings.
+
+## Upgrade and verification
+
+The Universal disk image passed verification and mounted read-only. The installed app matched the release bundle. The SQLite integrity check passed. History, saved speed tests and preferences survived the update. A full logout and login was outside the test.
+
+All eight [command-line suites](README.md#verification) passed. They cover archive persistence, sample cadence, tray layouts, network snapshots, probes, loopback speed tests, concurrent history writers and hardware sensors. The live hardware suite verified sensor and fan readings.
+
+The native visual tests used generated readings and a private clipboard. All 42 dashboard layouts passed panel and header overlap checks, from 570 × 430 to 1280 × 800. The palette test required a minimum contrast ratio of 4.5 to 1 for the tested foreground and background pairs. The translucent menu bar also depends on the desktop underneath it. The tests also covered light and dark palettes, increased contrast, compact navigation, peak selection, keyboard control, isolated series, tray ranges, offline states, cancellation, minimization and reopening. The recorder verified visible content by decoding every frame at 1440 × 960.
+
+| Local H.264 recording | Scenes | Decoded frames | Duration |
+| --- | ---: | ---: | ---: |
+| F1NCH-5.1-UI-Test.mp4 | 93 | 873 | 91.23 s |
+| F1NCH-5.1-Speed-Test.mp4 | 31 | 579 | 59.79 s |
+
+## Distribution
+
+Both arm64 and x86_64 slices declare macOS 13.0 and passed strict signature verification. The linker warned about a missing x86_64 slice in a Swift compatibility archive. The Intel executable linked and had no unresolved pack symbols. Cross-architecture execution, macOS 13 and physical battery operation were outside this test.
+
+The local build uses ad-hoc signing and the hardened runtime. It has no Developer ID signature or Apple notarization. Gatekeeper can block a quarantined download.
+
+The SHA-256 digest of `F1NCH-5.1-universal.dmg` is `f748a16825efbc088d05f1a9a39aba1c23316e7714effd30ac61fcfc5c1a3c61`.
