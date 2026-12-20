@@ -43,32 +43,32 @@ private enum LoginItem {
 
 final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let engine = MonitorEngine()
-    private let speedTest = InternetSpeedTest()
     private var dashboard: DashboardController?
     private var tray: TrayController!
     private let settings = NSMenu(title: "F1NCH")
     private var latest: SystemSample?
     private var chartPoints: [SystemSample] = []
-    private var chartVisible = false
+    private var chartDuration: TimeInterval = 0
     private var drawingDashboard = false
+    private var hasMainMenu = false
     private var storageIssue: String?
     private var loginIssue: String?
-    private static let choices = [5, 10]
-    private var interval: Int {
+    private static let choices = MonitorEngine.intervals
+    private var interval: Int = {
         let stored = UserDefaults.standard.integer(forKey: "sampleInterval")
-        return Self.choices.contains(stored) ? stored : 10
-    }
+        return Int(MonitorEngine.validatedInterval(Double(stored)))
+    }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MonitorAppearance.current.apply()
         UserDefaults.standard.set(interval, forKey: "sampleInterval")
         tray = TrayController(settingsMenu: settings) { [weak self] in self?.showDashboard() }
         tray.onSection = { [weak self] section in self?.showSection(section) }
-        makeMainMenu()
-        populate(settings)
+        // Create menu contents when the user opens Options for the first time.
+        settings.addItem(NSMenuItem())
         settings.delegate = self
-        let loginState = SMAppService.mainApp.status
-        if CommandLine.arguments.contains("--enable-login"), loginState == .notRegistered || loginState == .notFound {
+        if CommandLine.arguments.contains("--enable-login"),
+           [.notRegistered, .notFound].contains(SMAppService.mainApp.status) {
             do { try SMAppService.mainApp.register() } catch { loginIssue = error.localizedDescription }
         }
         let event = NSAppleEventManager.shared().currentAppleEvent
@@ -79,6 +79,13 @@ final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             center.addObserver(self, selector: #selector(visibilityChanged), name: note, object: NSApp)
         }
         engine.onSample = { [weak self] sample, points, issue in self?.display(sample, points, issue) }
+        engine.onSensorPreview = { [weak self] readings in
+            guard let self, self.drawingDashboard, let dashboard = self.dashboard,
+                  dashboard.currentSection == .sensors, var sample = self.latest else { return }
+            sample.detail?.hardwareSensors = readings
+            self.latest = sample
+            dashboard.updateSensors(sample)
+        }
         engine.onProcessPreview = { [weak self] snapshot in
             guard let self, self.drawingDashboard, let dashboard = self.dashboard,
                   dashboard.currentSection == .processes, var sample = self.latest else { return }
@@ -99,13 +106,14 @@ final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         storageIssue = issue
         tray.display(sample, interval: Double(interval))
         guard drawingDashboard, let dashboard else { return }
-        if !points.isEmpty && chartVisible { chartPoints = points }
+        if !points.isEmpty && chartDuration > 0 { chartPoints = points }
         dashboard.refresh(sample: sample, history: chartPoints, interval: Double(interval))
     }
 
     @objc private func showDashboard() {
         if dashboard == nil {
-            let controller = DashboardController(machine: machineDescription(), speedTester: speedTest)
+            if !hasMainMenu { makeMainMenu(); hasMainMenu = true }
+            let controller = DashboardController(machine: machineDescription())
             controller.optionsMenu = settings
             dashboard = controller
             controller.onSectionChange = { [weak self] _ in self?.visibilityChanged() }
@@ -140,23 +148,32 @@ final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let dashboard, let w = dashboard.window else { return }
         drawingDashboard = w.isVisible && !w.isMiniaturized && !NSApp.isHidden && w.occlusionState.contains(.visible)
         let showProcesses = drawingDashboard && dashboard.currentSection == .processes
-        let showCharts = drawingDashboard && dashboard.needsChartHistory
-        engine.setDemand(history: showCharts, processes: showProcesses)
-        if showCharts && !chartVisible {
-            engine.readHistory { [weak self] points in
-                guard let self, self.chartVisible, let latest = self.latest else { return }
+        let showSensors = drawingDashboard && dashboard.currentSection == .sensors
+        let nextDuration = drawingDashboard && dashboard.needsChartHistory ? dashboard.chartDuration : 0
+        engine.setDemand(history: nextDuration > 0, processes: showProcesses, sensors: showSensors, duration: nextDuration)
+        if !showProcesses { latest?.setProcesses(.empty) }
+        if !showSensors { latest?.detail?.hardwareSensors = nil }
+        guard nextDuration != chartDuration else { return }
+        chartDuration = nextDuration
+        if nextDuration > 0 {
+            engine.readHistory(duration: nextDuration) { [weak self, weak dashboard] points in
+                guard let self, self.dashboard === dashboard, self.chartDuration == nextDuration, let latest = self.latest else { return }
                 self.chartPoints = points
                 self.dashboard?.refresh(sample: latest, history: points, interval: Double(self.interval))
             }
+        } else {
+            chartPoints.removeAll()
+            dashboard.releaseChartData()
         }
-        chartVisible = showCharts
     }
 
     @objc private func windowClosed(_ note: Notification) {
         if let window = note.object as? NSWindow {
             NotificationCenter.default.removeObserver(self, name: nil, object: window)
         }
-        chartVisible = false
+        chartDuration = 0
+        latest?.setProcesses(.empty)
+        latest?.detail?.hardwareSensors = nil
         drawingDashboard = false
         engine.setDemand(history: false, processes: false)
         chartPoints.removeAll()
@@ -170,7 +187,7 @@ final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        speedTest.cancel()
+        dashboard?.stopActiveTests()
         engine.stop()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -245,7 +262,8 @@ final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let intervals = NSMenu()
         intervals.delegate = self
         for seconds in Self.choices {
-            let option = item("\(seconds) seconds", #selector(changeInterval(_:)))
+            let label = seconds == 30 ? "30 seconds · Low power" : "\(seconds) seconds"
+            let option = item(label, #selector(changeInterval(_:)))
             option.tag = seconds
             option.state = interval == seconds ? .on : .off
             intervals.addItem(option)
@@ -265,6 +283,10 @@ final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === settings, menu.numberOfItems == 1 {
+            menu.removeAllItems()
+            populate(menu)
+        }
         for entry in menu.items {
             switch entry.action {
             case #selector(openSection(_:)):
@@ -308,8 +330,11 @@ final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func changeInterval(_ sender: NSMenuItem) {
         guard Self.choices.contains(sender.tag), sender.tag != interval else { return }
-        UserDefaults.standard.set(sender.tag, forKey: "sampleInterval")
-        engine.start(interval: Double(sender.tag))
+        interval = sender.tag
+        UserDefaults.standard.set(interval, forKey: "sampleInterval")
+        tray.updateInterval(Double(interval))
+        dashboard?.updateInterval(Double(interval))
+        engine.start(interval: Double(interval))
     }
 
     @objc private func toggleLogin() {

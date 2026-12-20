@@ -1,6 +1,8 @@
 import Foundation
 import IOKit.ps
 
+precondition(MonitorEngine.validatedInterval(5) == 5 && MonitorEngine.validatedInterval(10) == 10)
+precondition(MonitorEngine.validatedInterval(30) == 30 && MonitorEngine.validatedInterval(0) == 10)
 var battery = SystemDetail(uptimeSeconds: 0)
 let absent: [String: Any] = [kIOPSTypeKey: kIOPSInternalBatteryType, kIOPSIsPresentKey: false, kIOPSCurrentCapacityKey: 0, kIOPSMaxCapacityKey: 100]
 let ups: [String: Any] = [kIOPSTypeKey: kIOPSUPSType, kIOPSCurrentCapacityKey: 100, kIOPSMaxCapacityKey: 100]
@@ -46,6 +48,12 @@ let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().
 let engine = MonitorEngine(file: root.appendingPathComponent("cadence.sqlite3"))
 var times: [Date] = []
 var processPreviewDelivered = false
+var sensorPreviewDelivered = false
+engine.onSensorPreview = { inventory in
+    precondition(times.count == 1)
+    precondition(inventory.allSatisfy { $0.value.isFinite })
+    sensorPreviewDelivered = true
+}
 engine.onProcessPreview = { snapshot in
     precondition(times.count == 2 && snapshot.readable > 0 && !snapshot.rows.isEmpty)
     precondition(snapshot.rows.allSatisfy { $0.cpuPercent == nil })
@@ -57,15 +65,19 @@ engine.onSample = { s, points, issue in
     times.append(s.timestamp)
     print("tick", times.count, s.timestamp, "processes",s.processes.count,"points",points.count)
     if times.count == 1 {
-        precondition(s.processes.isEmpty && points.isEmpty)
+        precondition(s.processes.isEmpty && points.isEmpty && s.detail?.hardwareSensors == nil)
+        engine.setDemand(history: false, processes: false, sensors: true)
         for _ in 0..<4 { engine.readHistory { _ in } }
     }
     if times.count == 2 {
         precondition(times[1].timeIntervalSince(times[0]) >= 9.9 && s.processes.isEmpty)
+        precondition(sensorPreviewDelivered && s.detail?.hardwareSensors != nil)
+        print("PASS sensor preview on entry, on-demand inventory and low-power interval")
         engine.start(interval: 5)
         engine.setDemand(history: false, processes: true)
     }
     if times.count == 3 {
+        precondition(s.detail?.hardwareSensors == nil)
         precondition(processPreviewDelivered && s.processes.contains { $0.cpuPercent != nil })
         precondition(!s.processes.isEmpty && times[2].timeIntervalSince(times[1]) >= 4.9)
         engine.setDemand(history: true, processes: false)

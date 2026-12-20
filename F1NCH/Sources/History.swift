@@ -112,18 +112,27 @@ final class History {
     private let queue = DispatchQueue(label: "F1NCH.History", qos: .utility)
     private let file: URL
     private var database: OpaquePointer?
+    // Mutable aggregates are needed for the live ten-minute window and failed writes.
+    // Older readings are immutable, kept only while a longer chart is requested.
     private var minutes: [Int64: Minute] = [:]
     private var dirty = Set<Int64>()
     private var raw: [SystemSample] = []
     private var savedPrefix: SystemSample?
-    private var previousMinute: Int64?
+    private var newest: Int64
+    private var recentStart: Int64 { newest - 10 }
+    private var archive: [SystemSample] = []
+    private var archiveStart: Int64?
     private(set) var loadWarning: String?
 
-    init(file: URL) {
+    init(file: URL, now: Date = Date()) {
         self.file = file
+        newest = Int64(floor(now.timeIntervalSince1970 / 60))
         guard FileManager.default.fileExists(atPath: file.path) else { return }
         do {
-            try queue.sync { try load() }
+            try queue.sync {
+                _ = try connection()
+                try read(recentStart...newest) { key, minute, _ in minutes[key] = minute }
+            }
         } catch {
             loadWarning = error.localizedDescription
         }
@@ -137,9 +146,60 @@ final class History {
         Int64(floor(date.timeIntervalSince1970 / 60))
     }
 
+    func releaseChartCache() {
+        queue.sync {
+            archive = []
+            archiveStart = nil
+            if let database { sqlite3_db_release_memory(database) }
+        }
+    }
+
+    private func shiftWindow(to minute: Int64) {
+        let oldStart = recentStart
+        let oldEnd = newest
+        newest = minute
+        let oldest = newest - 1440
+        if minute < oldEnd {
+            // A clock correction can move back before the live window. Recover any
+            // earlier stored aggregates and discard later cached/unsaved observations.
+            archive = []
+            archiveStart = nil
+            minutes = minutes.filter { $0.key >= oldest && $0.key <= minute }
+            dirty = dirty.filter { $0 >= oldest && $0 <= minute }
+            do {
+                try read(recentStart...min(oldStart-1, minute)) { key, value, _ in minutes[key] = value }
+            } catch { loadWarning = error.localizedDescription }
+            return
+        }
+        // Advance a cached chart with the minute just compacted, even if it hasn't
+        // been saved yet. Never synthesize observations to fill gaps after sleep.
+        if let start = archiveStart {
+            // Keep a one-hour chart at one hour, even when open all day.
+            let nextStart = max(oldest, start + (minute-oldEnd))
+            let first = max(nextStart, oldStart)
+            let end = min(recentStart, oldEnd+1)
+            if first < end {
+                for key in first..<end {
+                    if let point = minutes[key]?.sample { archive.append(point) }
+                }
+            }
+            archiveStart = nextStart
+            let expired = archive.prefix { key(for: $0.timestamp) < nextStart }.count
+            if expired > 0 { archive.removeFirst(expired) }
+        }
+        if minute == oldEnd+1 {
+            if !dirty.contains(oldStart) { minutes.removeValue(forKey: oldStart) }
+            if dirty.remove(oldest-1) != nil { minutes.removeValue(forKey: oldest-1) }
+        } else {
+            dirty = dirty.filter { $0 >= oldest }
+            minutes = minutes.filter { $0.key >= recentStart || dirty.contains($0.key) }
+        }
+    }
+
     func append(_ sample: SystemSample) {
         queue.sync {
             let minute = key(for: sample.timestamp)
+            if minute != newest { shiftWindow(to: minute) }
             if let last = raw.last, last.timestamp > sample.timestamp {
                 // Wall time moved backwards. Rebuild the overlapping minute without
                 // samples from the part of the timeline that is now in the future.
@@ -182,39 +242,64 @@ final class History {
                 point.detail = detail
             }
             raw.append(point)
-            let rawFloor = minute - 10
-            if let first = raw.firstIndex(where: { key(for: $0.timestamp) >= rawFloor }), first > 0 {
+            if let first = raw.firstIndex(where: { key(for: $0.timestamp) >= recentStart }), first > 0 {
                 raw.removeFirst(first)
             }
             if raw.count > 3600 { raw.removeFirst(raw.count - 3600) }
             if let savedPrefix, let first = raw.first, key(for: savedPrefix.timestamp) != key(for: first.timestamp) {
                 self.savedPrefix = nil
             }
-            if previousMinute != minute {
-                let oldest = minute - 1440
-                for old in minutes.keys.filter({ $0 < oldest || $0 > minute }) {
-                    minutes.removeValue(forKey: old)
-                    dirty.remove(old)
-                }
-                previousMinute = minute
-            }
         }
+    }
+
+    // The archive covers [archiveStart, recentStart). Expanding an hour to a day
+    // only decodes the missing prefix. Rows inside that span may have real gaps.
+    private func extendArchive(to earliest: Int64) {
+        let end = archiveStart ?? recentStart
+        guard earliest < end else { return }
+        let range = earliest...(end-1)
+        var older: [SystemSample] = []
+        do {
+            try read(range) { _, _, point in older.append(point) }
+        } catch { loadWarning = error.localizedDescription }
+        // Pending writes take precedence over any earlier version on disk.
+        if dirty.contains(where: range.contains) {
+            for minute in dirty where range.contains(minute) {
+                if let sample = minutes[minute]?.sample { older.append(sample) }
+            }
+            older.sort { $0.timestamp < $1.timestamp }
+        }
+        older.append(contentsOf: archive)
+        archive = older
+        archiveStart = earliest
     }
 
     func values(at now: Date, duration: TimeInterval = 24 * 60 * 60) -> [SystemSample] {
         queue.sync {
             let cutoff = now.addingTimeInterval(-min(max(0, duration), 24 * 60 * 60))
-            let earliest = key(for: cutoff)
-            let firstRaw = raw.first.map { key(for: $0.timestamp) }
-            var result = minutes.keys.filter { $0 >= earliest }.sorted().compactMap { key -> SystemSample? in
-                if let firstRaw, key >= firstRaw { return nil }
-                guard let point = minutes[key]?.sample, point.timestamp >= cutoff, point.timestamp <= now else { return nil }
-                return point
+            let earliest = max(newest-1440, key(for: cutoff))
+            extendArchive(to: earliest)
+            var result: [SystemSample] = []
+            let history = archive.drop { $0.timestamp < cutoff }
+            result.reserveCapacity(history.count + raw.count + 11)
+            if let last = history.last, last.timestamp <= now {
+                result.append(contentsOf: history)
+            } else {
+                result.append(contentsOf: history.prefix { $0.timestamp <= now })
+            }
+            let firstRaw = raw.first.map { key(for: $0.timestamp) } ?? newest+1
+            let start = max(earliest, recentStart)
+            if start < firstRaw {
+                for key in start..<firstRaw {
+                    if let point = minutes[key]?.sample, point.timestamp >= cutoff, point.timestamp <= now {
+                        result.append(point)
+                    }
+                }
             }
             if let savedPrefix, savedPrefix.timestamp >= cutoff, savedPrefix.timestamp <= now {
                 result.append(savedPrefix)
             }
-            result.append(contentsOf: raw.filter { $0.timestamp >= cutoff && $0.timestamp <= now })
+            result.append(contentsOf: raw.drop { $0.timestamp < cutoff }.prefix { $0.timestamp <= now })
             return result
         }
     }
@@ -238,6 +323,9 @@ final class History {
         }
         sqlite3_busy_timeout(handle, 1500)
         do {
+            // The chart cache already holds decoded points. Avoid also pinning a
+            // second full day as SQLite pages after an export or a range change.
+            try execute("PRAGMA cache_size=-128", in: handle)
             try execute("CREATE TABLE IF NOT EXISTS minute_v1 (minute INTEGER PRIMARY KEY, payload BLOB NOT NULL)", in: handle)
         } catch {
             sqlite3_close(handle)
@@ -261,19 +349,19 @@ final class History {
         return statement
     }
 
-    private func load() throws {
-        let db = try connection()
-        let statement = try prepare("SELECT minute, payload FROM minute_v1 WHERE minute BETWEEN ? AND ?", in: db)
+    private func read(_ range: ClosedRange<Int64>, consume: (Int64, Minute, SystemSample) -> Void) throws {
+        guard let db = database else { return }
+        let statement = try prepare("SELECT minute, payload FROM minute_v1 WHERE minute BETWEEN ? AND ? ORDER BY minute", in: db)
         defer { sqlite3_finalize(statement) }
-        let current = key(for: Date())
-        sqlite3_bind_int64(statement, 1, current - 1440)
-        sqlite3_bind_int64(statement, 2, current)
+        sqlite3_bind_int64(statement, 1, range.lowerBound)
+        sqlite3_bind_int64(statement, 2, range.upperBound)
         let decoder = JSONDecoder()
         var unreadable = 0
         var code = sqlite3_step(statement)
         while code == SQLITE_ROW {
             defer { code = sqlite3_step(statement) }
             let key = sqlite3_column_int64(statement, 0)
+            if dirty.contains(key) { continue }
             guard let bytes = sqlite3_column_blob(statement, 1),
                   let minute = try? decoder.decode(Minute.self, from: Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))),
                   let point = minute.sample, minute.load.count == 3,
@@ -281,22 +369,24 @@ final class History {
                 unreadable += 1
                 continue
             }
-            minutes[key] = minute
+            consume(key, minute, point)
         }
         guard code == SQLITE_DONE else { throw issue("Could not read history", database: db) }
         if unreadable > 0 { loadWarning = "Skipped unreadable history records: \(unreadable)." }
     }
 
-    func save() throws {
+    func save(completedOnly: Bool = false) throws {
         try queue.sync {
-            guard !dirty.isEmpty, let newest = minutes.keys.max() else { return }
+            // Periodic saves skip the in-progress minute. A quit or explicit flush
+            // also writes its partial sums so the next session can extend them.
+            guard !dirty.isEmpty, !(completedOnly && dirty.count == 1 && dirty.contains(newest)) else { return }
             let db = try connection()
             try execute("BEGIN IMMEDIATE", in: db)
             do {
                 let statement = try prepare("INSERT OR REPLACE INTO minute_v1 (minute, payload) VALUES (?, ?)", in: db)
                 defer { sqlite3_finalize(statement) }
                 let encoder = JSONEncoder()
-                for key in dirty {
+                for key in dirty where !completedOnly || key != newest {
                     guard let minute = minutes[key] else { continue }
                     let payload = try encoder.encode(minute)
                     sqlite3_reset(statement)
@@ -317,7 +407,8 @@ final class History {
                 sqlite3_bind_int64(prune, 2, newest)
                 guard sqlite3_step(prune) == SQLITE_DONE else { throw issue("Could not expire history", database: db) }
                 try execute("COMMIT", in: db)
-                dirty.removeAll(keepingCapacity: true)
+                for key in dirty where key < recentStart { minutes.removeValue(forKey: key) }
+                dirty = completedOnly && dirty.contains(newest) ? [newest] : []
             } catch {
                 _ = sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
                 throw error

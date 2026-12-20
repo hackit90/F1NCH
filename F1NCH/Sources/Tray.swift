@@ -110,8 +110,14 @@ struct TrayPoint {
     let receive: Double?
     let send: Double?
     let systemPowerWatts: Double?
+    private let cadence: TimeInterval?
 
     init(_ sample: SystemSample) {
+        self.init(sample, cadence: nil)
+    }
+
+    init(_ sample: SystemSample, cadence: TimeInterval?) {
+        self.cadence = cadence
         date = sample.timestamp
         cpu = sample.cpuPercent
         cpuUser = sample.detail?.cpuUserPercent
@@ -153,7 +159,9 @@ struct TrayPoint {
     func isContiguous(with next: TrayPoint, interval: Double) -> Bool {
         let elapsed = next.date.timeIntervalSince(date)
         let hasBaseline = next.isMinuteAverage || next.cpu != nil || next.diskRead != nil || next.receive != nil
-        let limit = isMinuteAverage || next.isMinuteAverage ? 95 : max(12, 2.5 * interval)
+        // The arriving sample sets the expected gap. Changing from a slow to
+        // a fast interval must not split the earlier low-power trace.
+        let limit = isMinuteAverage || next.isMinuteAverage ? 95 : max(12, 2.5 * (next.cadence ?? interval))
         return hasBaseline && elapsed > 0 && elapsed <= limit
     }
 }
@@ -191,20 +199,26 @@ struct StatusInk {
     }
 }
 
-private final class MenuBarAppearanceObserver: NSView {
-    var onChange: (() -> Void)?
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        onChange?()
-    }
-}
-
 // All coordinates are in the unflipped status image. The two text rows and the
 // plot have disjoint bounds, including the full-width graph-only variant.
-struct TrayReadoutLayout {
+struct TrayReadoutLayout: Equatable {
     static let height: CGFloat = 22
     static let titleFont = NSFont.systemFont(ofSize: 9, weight: .bold)
     static let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+    // The label and normal maximum are constant. Measure them once per metric
+    // rather than dispatching three font measurements per sample and column.
+    private static let widths: [TrayMetric: (title: CGFloat, value: CGFloat, length: Int)] =
+        Dictionary(uniqueKeysWithValues: TrayMetric.allCases.map { metric in
+            let maximum: String
+            switch metric {
+            case .cpu, .gpu, .ram: maximum = "100%"
+            case .disk, .network: maximum = "1023M"
+            case .power: maximum = "1999 W"
+            }
+            return (metric, (advance(metric.shortName, font: titleFont),
+                             advance(maximum, font: valueFont), maximum.utf8.count))
+        })
+
     let title: NSRect
     let value: NSRect?
     let plot: NSRect?
@@ -212,25 +226,19 @@ struct TrayReadoutLayout {
 
     init(metric: TrayMetric, value text: String, style: TrayStyle) {
         let padding: CGFloat = 5
-        let titleWidth = Self.advance(metric.shortName, font: Self.titleFont)
+        let measured = Self.widths[metric]!
         if style == .graphs {
-            width = max(32, titleWidth) + 2 * padding
+            width = max(32, measured.title) + 2 * padding
             title = NSRect(x: padding, y: 13, width: width - padding * 2, height: 9)
             value = nil
             plot = NSRect(x: padding, y: 2, width: width - padding * 2, height: 9)
             return
         }
 
-        // Reserve the normal maximum so neighboring groups stay stationary as
-        // numbers change, but accommodate an unusually long formatted reading.
-        let maximum: String
-        switch metric {
-        case .cpu, .gpu, .ram: maximum = "100%"
-        case .disk, .network: maximum = "1023M"
-        case .power: maximum = "1999 W"
-        }
-        let textWidth = max(titleWidth, Self.advance(maximum, font: Self.valueFont),
-                            Self.advance(text, font: Self.valueFont))
+        // Compact readings use tabular digits and fixed unit suffixes. Guard
+        // exceptional values that exceed the normal digit budget.
+        let extra = text.utf8.count > measured.length ? Self.advance(text, font: Self.valueFont) : 0
+        let textWidth = max(measured.title, measured.value, extra)
         title = NSRect(x: padding, y: 13, width: textWidth, height: 9)
         value = NSRect(x: padding, y: 0, width: textWidth, height: 12)
         if style == .graphsAndValues {
@@ -265,36 +273,62 @@ struct TrayReadoutLayout {
     }
 }
 
-private struct StatusColumn {
+struct StatusColumn: Equatable {
     let metric: TrayMetric
     let value: String
     let layout: TrayReadoutLayout
     let segments: [[NSPoint]]
+    let powerScale: Double?
 
     init(metric: TrayMetric, value: String, points: [TrayPoint], interval: Double, style: TrayStyle) {
         self.metric = metric
         self.value = value
         self.layout = TrayReadoutLayout(metric: metric, value: value, style: style)
-        guard layout.plot != nil, let first = points.first, let last = points.last else {
+        guard let plot = layout.plot, let first = points.first, let last = points.last else {
+            powerScale = nil
             segments = []
             return
         }
         let span = last.date.timeIntervalSince(first.date)
-        let top = metric.graphMaximum(peak: points.compactMap { $0.value(metric) }.max())
-        // Use a real time axis. Missing values and sleep/restart gaps begin separate paths.
+        // Fixed-scale plots need no peak scan. Compute the power tooltip scale
+        // here too, without allocating a temporary array of every observation.
+        let peak: Double?
+        switch metric {
+        case .cpu, .gpu, .ram: peak = nil
+        case .disk, .network, .power: peak = points.lazy.compactMap { $0.value(metric) }.max()
+        }
+        let top = metric.graphMaximum(peak: peak)
+        powerScale = metric == .power && peak != nil ? top : nil
+
+        // Only the tiny status sparkline uses this raster grid. Exact samples
+        // remain in the ten-minute buffer for the panel and accessibility.
+        // Separate contiguous paths preserve missing samples and sleep gaps.
+        let columns = (plot.width - 4) * 2
+        let rows = (plot.height - 4) * 4
         var runs: [[NSPoint]] = []
         var run: [NSPoint] = []
+        run.reserveCapacity(min(Int(columns) + 1, points.count))
         var previous: TrayPoint?
         for point in points {
+            defer { previous = point }
             let value = point.value(metric)
             if value == nil || previous.map({ !$0.isContiguous(with: point, interval: interval) }) == true {
-                if !run.isEmpty { runs.append(run); run.removeAll(keepingCapacity: true) }
+                if !run.isEmpty { runs.append(run); run = [] }
             }
-            if let value, value.isFinite, value >= 0 {
-                let progress = span > 0 ? point.date.timeIntervalSince(first.date) / span : 1
-                run.append(NSPoint(x: progress, y: min(1, value / top)))
+            guard let value, value.isFinite, value >= 0 else { continue }
+            let progress = span > 0 ? point.date.timeIntervalSince(first.date) / span : 1
+            let x = (progress * columns).rounded() / columns
+            let y = (min(1, value / top) * rows).rounded() / rows
+            // Keep the high-water mark in each pixel and the latest endpoint.
+            if let prior = run.last, prior.x == x {
+                if point.date == last.date && prior.y != y {
+                    run.append(NSPoint(x: x, y: y))
+                } else if prior.y < y {
+                    run[run.count - 1].y = y
+                }
+            } else {
+                run.append(NSPoint(x: x, y: y))
             }
-            previous = point
         }
         if !run.isEmpty { runs.append(run) }
         segments = runs
@@ -407,10 +441,88 @@ private struct StatusColumn {
 
 }
 
-final class TrayController: NSObject, NSMenuDelegate {
+// AppKit renders several menu-bar replicas for the same status item, switching
+// appearances while taking snapshots. Resolve colors in the drawing context.
+// Replacing the button image from an appearance observer would trigger another
+// snapshot. Each frame owns only the variants AppKit actually requests.
+// NSCustomImageRep's default cgImage path paints into another temporary
+// bitmap for each replica. Supply the already rendered bitmap directly.
+private final class StatusRepresentation: NSImageRep {
+    private let frame: TrayGraphic
+    private let template: Bool
+
+    init(frame: TrayGraphic, size: NSSize, template: Bool) {
+        self.frame = frame
+        self.template = template
+        super.init()
+        self.size = size
+        hasAlpha = true
+        bitsPerSample = 8
+        colorSpaceName = .deviceRGB
+    }
+    required init?(coder: NSCoder) { return nil }
+    override func cgImage(forProposedRect rect: UnsafeMutablePointer<NSRect>?,
+                          context: NSGraphicsContext?, hints: [NSImageRep.HintKey: Any]?) -> CGImage? {
+        let dark = !template && NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let transform = (context ?? NSGraphicsContext.current)?.cgContext.ctm ?? .identity
+        return frame.raster(dark: dark, scale: hypot(transform.a, transform.b) > 1 ? 2 : 1)
+    }
+    override func draw() -> Bool {
+        guard let context = NSGraphicsContext.current,
+              let image = cgImage(forProposedRect:nil, context:context, hints:nil) else { return false }
+        context.cgContext.draw(image, in:.init(origin:.zero, size:size))
+        return true
+    }
+}
+
+final class TrayGraphic {
+    private let columns: [StatusColumn]
+    private let style: TrayStyle
+    private let size: CGSize
+    private let lock = NSLock()
+    private var cache: [Int: CGImage] = [:]
+
+    init(columns: [StatusColumn], style: TrayStyle) {
+        self.columns = columns
+        self.style = style
+        size = CGSize(width: columns.reduce(0) { $0 + $1.layout.width }, height: TrayReadoutLayout.height)
+    }
+
+    func makeImage() -> NSImage {
+        let image = NSImage(size:size)
+        image.addRepresentation(StatusRepresentation(frame:self, size:size, template:style == .values))
+        // The pixel cache below is keyed by appearance as well as resolution.
+        image.cacheMode = .never
+        image.isTemplate = style == .values
+        return image
+    }
+
+    func raster(dark: Bool, scale: Int) -> CGImage? {
+        let key = dark ? -scale : scale
+        if let cached = lock.withLock({ cache[key] }) { return cached }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let bitmap = CGContext(data: nil, width: Int(size.width) * scale, height: Int(size.height) * scale,
+                                     bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                     bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue) else { return nil }
+        bitmap.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: false)
+        var left: CGFloat = 0
+        for column in columns {
+            column.draw(left: left, style: style, dark: dark)
+            left += column.layout.width
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        guard let frame = bitmap.makeImage() else { return nil }
+        lock.withLock { cache[key] = frame }
+        return frame
+    }
+}
+
+final class TrayController: NSObject, NSMenuDelegate, NSPopoverDelegate {
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private let popover = NSPopover()
-    private let panel = TrayPanel()
+    private var popover: NSPopover?
+    private var panelRange = TrayRange.tenMinutes
     private let settingsMenu: NSMenu
     private let openDashboard: () -> Void
     var onSection: ((DashboardSection) -> Void)?
@@ -419,7 +531,8 @@ final class TrayController: NSObject, NSMenuDelegate {
     private var selected: Set<TrayMetric>
     private var points: [TrayPoint] = []
     private var interval = 10.0
-    private var previousStrings: [String]?
+    private var visible: [TrayMetric] = []
+    private var lastColumns: [StatusColumn]?
     // A template lets the system tint the finch for the actual menu bar backdrop,
     // which can differ from the appearance of the application's windows.
     private static let finch: NSImage = {
@@ -440,30 +553,8 @@ final class TrayController: NSObject, NSMenuDelegate {
             selected = Set(saved.compactMap(TrayMetric.init(rawValue:)))
         } else { selected = [.cpu, .ram, .power] }
         super.init()
-        popover.contentViewController = panel
-        popover.contentSize = TrayPanel.panelSize
-        popover.behavior = .transient
-        popover.animates = false
-        panel.onDashboard = { [weak self] in
-            guard let self else { return }
-            self.popover.performClose(nil)
-            self.openDashboard()
-        }
-        panel.onSection = { [weak self] section in
-            guard let self else { return }
-            self.popover.performClose(nil)
-            if let onSection = self.onSection { onSection(section) }
-            else { self.openDashboard() }
-        }
-        panel.onOptions = { [weak self] button in
-            guard let self else { return }
-            self.settingsMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
-        }
+        visible = TrayMetric.allCases.filter { selected.contains($0) }
         if let button = status.button {
-            let observer = MenuBarAppearanceObserver(frame: .zero)
-            observer.setAccessibilityElement(false)
-            observer.onChange = { [weak self] in self?.refreshStatus() }
-            button.addSubview(observer)
             button.title = ""
             button.imagePosition = .imageOnly
             button.imageScaling = .scaleNone
@@ -475,17 +566,25 @@ final class TrayController: NSObject, NSMenuDelegate {
         refreshStatus()
     }
 
+    func updateInterval(_ interval: Double) {
+        guard self.interval != interval else { return }
+        self.interval = interval
+        if popover?.isShown == true { refreshPanel() }
+    }
+
     func display(_ sample: SystemSample, interval: Double) {
-        let point = TrayPoint(sample)
+        let point = TrayPoint(sample, cadence: interval)
         if let last = points.last, last.date >= point.date {
             points.removeAll { $0.date >= point.date }
         }
         points.append(point)
         trim(to: point.date)
-        latestSample = sample
+        // Keep only the detail needed to open the panel instantly. In
+        // particular, a visit to Processes must not pin its entire PID list.
+        latestSample = sample.traySnapshot
         self.interval = interval
         refreshStatus()
-        if popover.isShown { refreshPanel() }
+        if popover?.isShown == true { refreshPanel() }
     }
 
     func seedHistory(_ samples: [SystemSample], interval: Double) {
@@ -503,7 +602,7 @@ final class TrayController: NSObject, NSMenuDelegate {
         trim(to: end)
         if latestSample == nil { self.interval = interval }
         refreshStatus()
-        if popover.isShown { refreshPanel() }
+        if popover?.isShown == true { refreshPanel() }
     }
 
     private func trim(to end: Date) {
@@ -512,7 +611,46 @@ final class TrayController: NSObject, NSMenuDelegate {
         if points.count > 124 { points.removeFirst(points.count - 124) }
     }
 
+    // At login the menu item needs no controller, views or backing layers.
+    // Build them on demand, keeping just the chosen range after dismissal.
+    private func makePopover() -> NSPopover {
+        let popover = NSPopover()
+        let panel = TrayPanel()
+        panel.range = panelRange
+        panel.onRange = { [weak self] range in
+            self?.panelRange = range
+            self?.refreshPanel()
+        }
+        popover.contentViewController = panel
+        popover.delegate = self
+        popover.behavior = .transient
+        popover.animates = false
+        panel.onDashboard = { [weak self] in
+            guard let self else { return }
+            self.popover?.performClose(nil)
+            self.openDashboard()
+        }
+        panel.onSection = { [weak self] section in
+            guard let self else { return }
+            self.popover?.performClose(nil)
+            if let onSection = self.onSection { onSection(section) }
+            else { self.openDashboard() }
+        }
+        panel.onOptions = { [weak self] button in
+            guard let self else { return }
+            self.settingsMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
+        }
+        self.popover = popover
+        return popover
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover, closed === popover else { return }
+        popover = nil
+    }
+
     private func refreshPanel() {
+        guard let popover, let panel = popover.contentViewController as? TrayPanel else { return }
         panel.refresh(points, sample: latestSample, interval: interval)
         let size = panel.preferredContentSize
         if size.width > 0 && size.height > 0 && size != popover.contentSize { popover.contentSize = size }
@@ -560,8 +698,9 @@ final class TrayController: NSObject, NSMenuDelegate {
         guard let name = sender.representedObject as? String, let metric = TrayMetric(rawValue: name) else { return }
         if selected.contains(metric) { selected.remove(metric) } else { selected.insert(metric) }
         sender.state = selected.contains(metric) ? .on : .off
-        UserDefaults.standard.set(TrayMetric.allCases.filter { selected.contains($0) }.map(\.rawValue), forKey: Self.preference)
-        previousStrings = nil
+        visible = TrayMetric.allCases.filter { selected.contains($0) }
+        UserDefaults.standard.set(visible.map(\.rawValue), forKey: Self.preference)
+        lastColumns = nil
         refreshStatus()
     }
 
@@ -570,7 +709,7 @@ final class TrayController: NSObject, NSMenuDelegate {
         style = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "menuBarStyle")
         if let menu = sender.menu { menuNeedsUpdate(menu) }
-        previousStrings = nil
+        lastColumns = nil
         refreshStatus()
     }
 
@@ -581,7 +720,7 @@ final class TrayController: NSObject, NSMenuDelegate {
         let modifiers = (event?.modifierFlags ?? []).union(NSEvent.modifierFlags)
         let menuClick = event?.type == .rightMouseUp || modifiers.contains(.control) || modifiers.contains(.option)
         if menuClick {
-            popover.performClose(nil)
+            popover?.performClose(nil)
             status.menu = settingsMenu
             button.performClick(nil)
             status.menu = nil
@@ -598,13 +737,13 @@ final class TrayController: NSObject, NSMenuDelegate {
             }
             let imageX = pointer.x - (button.bounds.midX - image.size.width / 2)
             if let hit = columnRanges.first(where: { $0.range.contains(imageX) }), let onSection {
-                popover.performClose(nil)
+                popover?.performClose(nil)
                 onSection(hit.metric.section)
             } else {
                 showPanel()
             }
-        } else if popover.isShown {
-            popover.performClose(nil)
+        } else if popover?.isShown == true {
+            popover?.performClose(nil)
         } else {
             showPanel()
         }
@@ -612,6 +751,7 @@ final class TrayController: NSObject, NSMenuDelegate {
 
     func showPanel() {
         guard let button = status.button else { return }
+        let popover = self.popover ?? makePopover()
         refreshPanel()
         if !popover.isShown {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -621,40 +761,34 @@ final class TrayController: NSObject, NSMenuDelegate {
 
     private func refreshStatus() {
         guard let button = status.button else { return }
-        let visible = TrayMetric.allCases.filter { selected.contains($0) }
-        let current = latestSample.map(TrayPoint.init)
-        let values = visible.map { current?.readout($0, compact: true) ?? "—" }
-        // Live plots move independently of rounded labels. Numeric-only slots can skip redraws.
-        if previousStrings != values || (!visible.isEmpty && style != .values) {
-            previousStrings = values
-            if visible.isEmpty {
-                columnRanges = []
-                button.image = Self.finch
-                status.length = NSStatusItem.squareLength
-            } else {
-                let mode = style
-                let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                let columns = zip(visible, values).map {
-                    StatusColumn(metric: $0.0, value: $0.1, points: points, interval: interval, style: mode)
-                }
-                var width: CGFloat = 0
-                columnRanges = columns.map { column in
-                    let left = width
-                    width += column.layout.width
-                    return (column.metric, left..<width)
-                }
-                let image = NSImage(size: NSSize(width: width, height: TrayReadoutLayout.height), flipped: false) { _ in
-                    var left: CGFloat = 0
-                    for col in columns {
-                        col.draw(left: left, style: mode, dark: dark)
-                        left += col.layout.width
-                    }
-                    return true
-                }
-                image.isTemplate = mode == .values
-                if status.length != width + 8 { status.length = width + 8 }
-                button.image = image
+        if visible.isEmpty {
+            // A finch-only status item needs no per-sample rendering or strings.
+            guard lastColumns == nil else { return }
+            lastColumns = []
+            columnRanges = []
+            button.image = Self.finch
+            status.length = NSStatusItem.squareLength
+            button.setAccessibilityLabel("F1NCH")
+            button.toolTip = "F1NCH\nClick for live resources · Control-click for options"
+            return
+        }
+        // Restored history contributes to graphs, never to current values.
+        let current = latestSample == nil ? nil : points.last
+        let mode = style
+        let columns = visible.map { metric in
+            let value = mode == .graphs ? "" : (current?.readout(metric, compact: true) ?? "—")
+            return StatusColumn(metric: metric, value: value, points: points, interval: interval, style: mode)
+        }
+        if lastColumns != columns {
+            lastColumns = columns
+            var width: CGFloat = 0
+            columnRanges = columns.map { column in
+                let left = width
+                width += column.layout.width
+                return (column.metric, left..<width)
             }
+            if status.length != width + 8 { status.length = width + 8 }
+            button.image = TrayGraphic(columns: columns, style: mode).makeImage()
         }
         let lines = visible.map { metric -> String in
             let reading = current?.readout(metric, compact: false) ?? "—"
@@ -665,20 +799,31 @@ final class TrayController: NSObject, NSMenuDelegate {
             }
             return label
         }
-        button.setAccessibilityLabel((["F1NCH"] + lines).joined(separator: ", "))
         var information = ["F1NCH"] + lines
-        if !visible.isEmpty, style != .values, let first = points.first, let last = points.last, first.date < last.date {
+        let label = information.joined(separator: ", ")
+        if button.accessibilityLabel() != label { button.setAccessibilityLabel(label) }
+        if mode != .values, let first = points.first, let last = points.last, first.date < last.date {
             information.append("Trend · " + TrayFormat.duration(last.date.timeIntervalSince(first.date)))
             if visible.contains(.disk) || visible.contains(.network) {
                 information.append("I/O plots scale to their recent peak")
             }
         }
-        if visible.contains(.power), style != .values, let peak = points.compactMap(\.systemPowerWatts).max() {
-            let limit = TrayMetric.power.graphMaximum(peak: peak)
-            information.append("Power scale 0–" + String(Int(limit)) + " W")
+        if let scale = columns.first(where: { $0.metric == .power })?.powerScale {
+            information.append("Power scale 0–" + String(Int(scale)) + " W")
         }
-        information.append(visible.isEmpty ? "Click for live resources · Control-click for options"
-            : "Click for live resources · Shift-click a metric for details · Control-click for options")
-        button.toolTip = information.joined(separator: "\n")
+        information.append("Click for live resources · Shift-click a metric for details · Control-click for options")
+        let tip = information.joined(separator: "\n")
+        if button.toolTip != tip { button.toolTip = tip }
+    }
+}
+
+extension SystemSample {
+    var traySnapshot: SystemSample {
+        var snapshot = self
+        snapshot.processes = []
+        snapshot.detail?.cores = []
+        snapshot.detail?.interfaces = []
+        snapshot.detail?.hardwareSensors = nil
+        return snapshot
     }
 }
