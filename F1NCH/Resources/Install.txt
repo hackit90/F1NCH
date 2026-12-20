@@ -11,6 +11,8 @@ Installation
 
 The app runs locally on Intel and Apple silicon Macs. Hardware determines which temperature, fan, GPU, battery and system power readings are available. A dash indicates an unavailable reading. On Macs with no battery the power section shows the connected source and supported system power reading.
 
+F1NCH is available under the MIT License. See LICENSE.txt and ThirdPartyNotices.txt on this disk image or inside F1NCH.app/Contents/Resources. Source code and build instructions are at https://github.com/hackit90/F1NCH.
+
 If macOS cannot verify the developer and you trust the source, try opening the installed app once. Then go to System Settings → Privacy & Security and choose Open Anyway for F1NCH if offered. On managed Macs your administrator controls this option. Apple's first-open instructions:
 https://support.apple.com/102445
 

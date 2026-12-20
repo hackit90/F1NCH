@@ -1,6 +1,8 @@
 # F1NCH
 
-F1NCH 5.1 monitors CPU, GPU, memory, disk, network and hardware sensors on macOS. Click the menu bar readings for a live panel, or open the dashboard to inspect history and compare speed tests.
+**A native menu bar system monitor for macOS 13 and later.** F1NCH tracks CPU, GPU, memory, disk, network and hardware sensors. Click the menu bar readings for a live panel, or open the dashboard to inspect history and compare speed tests.
+
+[Get F1NCH 5.1](https://github.com/hackit90/F1NCH/releases/tag/v5.1) · [Build from source](#build) · [App guide](F1NCH/README.md) · [MIT License](LICENSE)
 
 Use **Peak Moments** to jump to a spike and compare all the graphs at once. Click a legend label to isolate a line. The menu bar panel has its own time range, and **Options → Sample Interval** includes a 30-second low-power mode.
 
@@ -10,18 +12,29 @@ Use **Peak Moments** to jump to a spike and compare all the graphs at once. Clic
 
 All previews use generated readings. The [app guide](F1NCH/README.md) covers controls, the network helper, data storage and tests.
 
+## Install
+
+Download the Universal DMG from the [5.1 release](https://github.com/hackit90/F1NCH/releases/tag/v5.1), open it and drag F1NCH into Applications. Quit an older copy before replacing it. The disk image includes Apple silicon and Intel builds.
+
+The app is ad-hoc signed and has no Apple notarization. macOS may prevent a downloaded copy from opening. You can [build locally](#build) or review [Apple’s first-open guidance](https://support.apple.com/102445).
+
+Monitoring and history storage run locally. The optional gateway check, route trace and Cloudflare speed test send traffic when you start them. A speed test can transfer up to 250 MB.
+
 ## Performance
 
 With all six menu bar graphs and values visible at ten-second intervals, F1NCH 5.1 used 26% less CPU time and 27% less physical memory than 5.0 in the benchmark. The CPU energy attributed to F1NCH fell 55%. These results average two 175-second runs per build.
 
-[Open the interactive comparison](F1NCH-5.1-Performance.html) · [Read the results and limitations](F1NCH/Validation.md) · [Reproduce the measurements](F1NCH/Tests/Performance/README.md)
+[Download the interactive comparison](https://github.com/hackit90/F1NCH/releases/download/v5.1/F1NCH-5.1-Performance.html) · [Read the results and limitations](F1NCH/Validation.md) · [Reproduce the measurements](F1NCH/Tests/Performance/README.md)
+
+Open the downloaded HTML file in a browser. It contains the charts and measurements and works offline.
 
 ## Build
 
-Run these commands in the repository with Apple’s Command Line Tools installed.
+Install Apple’s Command Line Tools, then run the following commands in Terminal.
 
 ```sh
-cd F1NCH
+git clone https://github.com/hackit90/F1NCH.git
+cd F1NCH/F1NCH
 ./build.sh
 open build/F1NCH.app
 ```
@@ -31,3 +44,7 @@ To build a Universal disk image in the repository folder, run `./F1NCH/package-d
 ## Upgrading from Fluxfinch
 
 Quit the older app before opening F1NCH. The bundle identifier and local data locations remain the same. If you have installed the optional network helper, update it from the new disk image. The [release checks](F1NCH/Validation.md) document the tested upgrade.
+
+## License
+
+F1NCH is available under the [MIT License](LICENSE). You can use, copy, modify, distribute and sell copies, including modified versions. Keep the copyright and permission notices with copies or substantial portions of the software. The [third-party notices](F1NCH/Resources/ThirdPartyNotices.txt) credit Stats and swift-soc-metrics.
