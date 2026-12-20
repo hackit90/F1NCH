@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -gt 1 ]; then
+    echo "Usage: network [snapshot|gateway|trace|speed|history]" >&2
+    exit 2
+fi
+minimum=7
+case "${1:-snapshot}" in
+    snapshot) operation=--network-json ;;
+    gateway)  operation=--check-gateway ;;
+    trace)    operation=--trace-route ;;
+    speed)    operation=--speed-test; minimum=9 ;;
+    history)  operation=--speed-history; minimum=9 ;;
+    *) echo "Usage: network [snapshot|gateway|trace|speed|history]" >&2; exit 2 ;;
+esac
+
+override="${F1NCH_APP:-${FLUXFINCH_APP:-${STUDIO_GAUGE_APP:-}}}"
+if [ -n "$override" ]; then
+    set -- "$override"
+else
+    set -- "$HOME/Applications/F1NCH.app" "/Applications/F1NCH.app" "$HOME/Applications/Fluxfinch.app" "/Applications/Fluxfinch.app" "$HOME/Applications/Studio Gauge.app" "/Applications/Studio Gauge.app"
+fi
+for bundle do
+    plist="$bundle/Contents/Info.plist"
+    executable="$bundle/Contents/MacOS/F1NCH"
+    [ -x "$executable" ] || executable="$bundle/Contents/MacOS/StudioGauge"
+    [ -x "$executable" ] && [ -f "$plist" ] || continue
+    identifier=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist" 2>/dev/null) || continue
+    [ "$identifier" = "local.studiogauge.monitor" ] || continue
+    build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist" 2>/dev/null) || continue
+    case "$build" in ''|*[!0-9]*) continue ;; esac
+    [ "$build" -ge "$minimum" ] || continue
+    exec "$executable" "$operation"
+done
+echo "Install F1NCH or set F1NCH_APP to its .app location." >&2
+exit 1
