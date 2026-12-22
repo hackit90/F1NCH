@@ -278,7 +278,30 @@ enum Surface {
             }
             try check(times.count == 3 && Set(times).count == 1, "All three charts inspect one exact peak time")
         }
+        try await watch("Copy the pinned and live readings", 1.8) {
+            try press("Copy comparison", in:page)
+            let text = testPasteboard.string(forType:.string) ?? ""
+            try check(text.contains("CPU\t") && text.contains("Upload\t") && !text.contains("Mac Studio"), "Comparison table contains only readings")
+        }
+        try await watch("Inspect the same moment in Compute") {
+            try nav(.compute)
+            page.layoutSubtreeIfNeeded()
+            let table = try element("Pinned and live readings", in:page, as:ComparisonPanel.self)
+            let time = table.comparison!.date
+            try check(window.firstResponder is ScopePanel, "The chart has keyboard focus after changing page")
+            try key(124,character:"\u{F703}")
+            try check(table.comparison!.date > time, "Right arrow after changing page")
+            try key(123,character:"\u{F702}")
+            try check(table.comparison!.date == time, "Left arrow returns to the same reading")
+        }
+        try await watch("Compare readings in a compact window") {
+            try nav(.overview)
+            bounds(570,430)
+            page.layoutSubtreeIfNeeded()
+            _ = try element("Jump to peak", in:page, as:NSButton.self)
+        }
         try await watch("Resume the live overview", 2.0) {
+            bounds(1060,692)
             try press("Return to live readings", in:page)
             try check(!allVisibleText().contains("Selected at "), "All charts left the pinned time")
         }
@@ -347,6 +370,12 @@ enum Surface {
         try await sensorTour()
         try await watch("Rank processes by CPU use") { try nav(.processes); try rows(9) }
         try await watch("Rank processes by memory use") { try select(1, "Sort processes by") }
+        try await watch("Compare processes matching a name") { try search("er") }
+        try await watch("Follow a process in the live ranking") {
+            let table = try element("Processes sorted by CPU or memory", in:page, as:NSTableView.self)
+            table.selectRowIndexes(IndexSet(integer:0), byExtendingSelection:false)
+            try press("Show selected process in list", in:page)
+        }
         try await watch("Find a process by name") { try search("Safari"); try rows(1) }
         try await watch("Search for a process with no results") { try search("no-match"); try rows(0) }
         try await watch("Find a process by PID") { try search("423"); try rows(1) }

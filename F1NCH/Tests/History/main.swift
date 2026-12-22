@@ -235,3 +235,68 @@ try rolling.save()
 let rolledBack = History(file: flushFile).values(at: base.addingTimeInterval(20))
 test(rolledBack.count == 91 && rolledBack.last?.cpuPercent == 50, "cross-window rollback drops future points")
 print("PASS exactly one write per completed minute, partial flush, range changes, rolling cache, sleep and rollback")
+
+// A busy archive must not turn a failed expansion into a cached gap. Keep the
+// warm hour visible and retry the same request after the backoff, without a
+// manual cache release or dashboard restart.
+func withExclusiveLock(_ file: URL, _ body: () -> Void) {
+    var db: OpaquePointer?
+    test(sqlite3_open(file.path, &db) == SQLITE_OK, "open second writer")
+    defer { sqlite3_close(db) }
+    test(sqlite3_exec(db, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK, "lock history")
+    body()
+    test(sqlite3_exec(db, "ROLLBACK", nil, nil, nil) == SQLITE_OK, "release history")
+}
+let busy = History(file: fullFile, now: base)
+let warmHour = busy.values(at: base, duration: 3600).map(\.timestamp)
+withExclusiveLock(fullFile) {
+    test(busy.values(at: base).map(\.timestamp) == warmHour && busy.loadWarning != nil,
+         "failed expansion preserves the cached hour and reports the lock")
+    let start = ProcessInfo.processInfo.systemUptime
+    test(busy.values(at: base).map(\.timestamp) == warmHour, "no partial or duplicate reads during backoff")
+    test(ProcessInfo.processInfo.systemUptime - start < 1, "avoid another SQLite busy timeout during backoff")
+}
+Thread.sleep(forTimeInterval: 2.1)
+test(busy.values(at: base).map(\.timestamp) == day.map(\.timestamp) && busy.loadWarning == nil,
+     "retry restores every point exactly once and clears the transient warning")
+print("PASS locked archive expansion, backoff and complete recovery")
+
+// A lock at startup must not turn a partial minute into a replacement of the
+// previous session's totals. A final save retries even during read backoff.
+let startupFile = directory.appendingPathComponent("busy-at-launch.sqlite3")
+let priorSession = History(file: startupFile, now: base)
+priorSession.append(sample(base.addingTimeInterval(-60), 5, nil))
+priorSession.append(sample(base, 10, nil))
+priorSession.append(sample(base.addingTimeInterval(2), 20, 9))
+try priorSession.save()
+var launched: History!
+let resumedAt = base.addingTimeInterval(7)
+withExclusiveLock(startupFile) {
+    launched = History(file: startupFile, now: resumedAt)
+    test(launched.loadWarning != nil, "warn on an inaccessible database at launch")
+    launched.append(sample(resumedAt, 30, nil))
+    test(launched.values(at: resumedAt).map(\.cpuPercent) == [30], "keep fresh samples while storage is unavailable")
+}
+try launched.save()
+test(launched.loadWarning == nil && launched.values(at: resumedAt).map(\.cpuPercent) == [5,15,30],
+     "recover previous observations and live samples separately")
+let restart = History(file: startupFile, now: resumedAt).values(at: resumedAt)
+test(restart.map(\.cpuPercent) == [5,20] && restart.last?.gpuPercent == 9,
+     "recovered partial minute preserves original sample counts and sparse measurements")
+print("PASS startup lock, live collection and safe partial-minute recovery on quit")
+
+let late = base.addingTimeInterval(12 * 60)
+withExclusiveLock(startupFile) {
+    launched = History(file: startupFile, now: base.addingTimeInterval(15))
+    launched.append(sample(base.addingTimeInterval(15), 40, nil))
+    launched.append(sample(base.addingTimeInterval(20), 50, nil))
+    launched.append(sample(late, 60, nil))
+    test(launched.values(at: late).map(\.cpuPercent) == [45,60],
+         "an unavailable archive still exposes compacted, unsaved minutes")
+}
+try launched.save()
+test(launched.values(at: late).map(\.cpuPercent) == [5,30,60],
+     "the prefix from the old session survives a lock longer than the raw window")
+test(History(file: startupFile, now: late).values(at: late).map(\.cpuPercent) == [5,30,60],
+     "the merged minute reaches disk exactly once")
+print("PASS recovery after the raw window has advanced")

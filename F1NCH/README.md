@@ -1,4 +1,4 @@
-# F1NCH 5.1
+# F1NCH 5.2
 
 F1NCH is a native macOS system monitor for Intel and Apple silicon Macs running macOS Ventura 13 or later. Open it to see the dashboard. Closing the dashboard leaves the menu bar monitor running.
 
@@ -27,14 +27,23 @@ Use **⌘1** through **⌘5** for Overview, Compute, I/O, Sensors and Processes.
 
 ### Investigate a spike
 
-1. Choose **Peaks** to see the highest measured value and time for each plotted metric. The **Peak Moments** list on a wide dashboard gives direct access to selected peaks. Dots at the same horizontal position represent the same time.
-2. Pick a peak or drag across a chart. The visible charts line up at that time so you can compare CPU, disk and network activity. The cards above them still show live values. Gaps show missing measurements. A one-minute average can hide a shorter spike.
-3. Click a legend label to isolate its line. On a throughput chart the scale adjusts to that line, making small uploads easier to inspect alongside large downloads. Press **1**, **2** or **3** on a focused chart to toggle the corresponding metric. Click it again to restore the full graph.
-4. Choose **Live** or press Escape to clear a pin. Escape again clears an isolated line.
+1. Choose **Peaks** for the highest value of each plotted metric. On a wide dashboard, **Peak Moments** offers up to three shortcuts. For disk and network traffic, the direction with the higher peak comes first. Zero-only series stay in the full menu.
+2. Choose a peak or click a chart. **Pinned** shows the readings at that time. **Live** shows the latest sample. **Change** subtracts the pinned reading from the live one. For example, a fall from 80% to 30% is −50 percentage points (pp). A dash means the reading is unavailable. **1 min avg** marks a minute average, which can hide a short spike.
+3. Switch between Overview, Compute, I/O, Sensors and Network traffic to inspect the same moment. Use the arrow keys to move between samples. The CPU cores, sensor inventory, network interfaces and current status readings remain live. The selection clears when you leave the history views, change to a range that excludes the time or the selected sample expires.
+4. Choose **Copy** for a tab-separated table with UTC timestamps, resolution, readings and changes. The table omits process names, machine details and network addresses. **Peaks** remains available while you compare. Choose **Live** or press Escape to clear the selection.
+5. Click a legend label to isolate a line. The scale adjusts so you can see a small upload alongside a large download. On a focused chart, **1**, **2** and **3** toggle individual metrics. Escape clears the pin first, then the isolated line.
 
-On smaller windows, the sidebar collapses to icons. The mountain button opens the same peak list. Charts stack vertically and the details scroll.
+On smaller windows the controls use icons and the comparison switches to one metric per row. [See the compact layout](Previews/Comparison-Compact.png).
 
 ![Linked inspection at the CPU peak, using sample data](Previews/Peak-Moments.png)
+
+### Follow a process
+
+Press **⌘F** and search by name, or enter `#423` to find only PID 423. A number without the # also matches names containing those digits. The totals cover all matching rows. A count such as **(2/3)** means two of three processes reported that metric. A new process needs a second reading for CPU usage. 100% CPU is one fully used core. Adding resident memory can count shared pages more than once.
+
+Select a row to keep its current readings visible below the list. When the ranking changes, **Show row** scrolls to the selected process. F1NCH checks the PID, name and process start time on each update. The selection clears if the process exits or leaves the search results.
+
+![Filtered processes with a selected row, using sample data](Previews/Processes.png)
 
 ## Network diagnostics
 
@@ -107,27 +116,14 @@ The binary can print a ten-second diagnostic sample, including the CPU and memor
 "$HOME/Applications/F1NCH.app/Contents/MacOS/F1NCH" --login-status
 ```
 
-Regression tests use temporary storage. The cadence check includes real five- and ten-second waits.
+The regression runner builds ten suites in a temporary directory. It needs a logged-in Mac, Python 3 and the same Swift toolchain as the application. The network suites read local configuration and use loopback for probes and HTTP transfers. The cadence test waits for real samples. To run all suites or just the interaction tests, use the following commands from this directory.
 
 ```sh
-mkdir -p build
-xcrun swiftc -O Sources/{Sampler,Telemetry,HardwareSensors,History}.swift Tests/History/main.swift -o build/check-history
-build/check-history
-xcrun swiftc -O Sources/{Sampler,Telemetry,HardwareSensors,History,Engine}.swift Tests/Cadence/main.swift -o build/check-cadence
-build/check-cadence
-xcrun swiftc -O Sources/{Sampler,Telemetry,HardwareSensors,Tray,TrayPanel}.swift Sources/Dashboard*.swift Sources/Network*.swift Sources/{InternetSpeedTest,SpeedTestHistory}.swift Tests/Tray/main.swift -o build/check-tray
-build/check-tray
-xcrun swiftc Sources/NetworkSnapshot.swift Tests/NetworkSnapshot/main.swift -o build/check-network
-build/check-network
-xcrun swiftc Sources/NetworkProbe.swift Tests/NetworkProbe/main.swift -o build/check-probes
-build/check-probes
-xcrun swiftc -O Sources/InternetSpeedTest.swift Tests/SpeedTest/main.swift -o build/check-speed
-python3 Tests/SpeedTest/server.py build/check-speed
-xcrun swiftc -O Sources/{InternetSpeedTest,SpeedTestHistory}.swift Tests/SpeedHistory/main.swift -o build/check-speed-history
-build/check-speed-history
-xcrun swiftc -O Sources/{Sampler,Telemetry,HardwareSensors}.swift Tests/Sensors/main.swift -o build/check-sensors
-build/check-sensors
+Tests/run.sh
+Tests/run.sh Inspection Processes
 ```
+
+See the [5.2 validation notes](Validation-5.2.md) for coverage and limitations.
 
 The visual UI test captures the app windows using ScreenCaptureKit, draws the system-hosted menu bar button from its live view and encodes an H.264 movie with AVFoundation. The test uses generated sample data in a separate app with its own settings. On macOS 14.4 or later, from the project directory run `Tests/Visual/run.sh /tmp/F1NCH-UI-Test.mp4` with a new output path. Set `SG_QA_TOUR=speed` for the focused speed-test and history tour. For stills, point `F1NCH_QA_IMAGES` at a new, empty directory. The full tour checks contrast in four appearances and the layout of every dashboard page at seven window sizes.
 

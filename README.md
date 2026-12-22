@@ -4,7 +4,9 @@
 
 [Get F1NCH 5.1](https://github.com/hackit90/F1NCH/releases/tag/v5.1) · [Build from source](#build) · [App guide](F1NCH/README.md) · [MIT License](LICENSE)
 
-Use **Peak Moments** to jump to a spike and compare all the graphs at once. Click a legend label to isolate a line. The menu bar panel has its own time range, and **Options → Sample Interval** includes a 30-second low-power mode.
+**New in the 5.2 source build** · Pin a spike to compare the readings at that moment with the latest sample. Follow it from Overview into Compute, I/O, Network traffic or Sensors. **Copy** puts the readings, changes and UTC timestamps on the clipboard as a table.
+
+In **Processes**, search for an app to see the combined CPU and resident memory of matching processes. Select a process to follow it as rankings change. [See the process view](F1NCH/Previews/Processes.png) · [See a compact comparison](F1NCH/Previews/Comparison-Compact.png)
 
 ![F1NCH dashboard inspecting three charts at the same time, using demonstration data](F1NCH/Previews/Peak-Moments.png)
 
@@ -26,7 +28,7 @@ With all six menu bar graphs and values visible at ten-second intervals, F1NCH 5
 
 [Download the interactive comparison](https://github.com/hackit90/F1NCH/releases/download/v5.1/F1NCH-5.1-Performance.html) · [Read the results and limitations](F1NCH/Validation.md) · [Reproduce the measurements](F1NCH/Tests/Performance/README.md)
 
-Open the downloaded HTML file in a browser. It contains the charts and measurements and works offline.
+Open the downloaded HTML file in a browser. It contains the charts and measurements and works offline. The comparison covers 5.0 and 5.1. [See the 5.2 validation notes](F1NCH/Validation-5.2.md) for the current source build.
 
 ## Build
 
@@ -38,6 +40,8 @@ cd F1NCH/F1NCH
 ./build.sh
 open build/F1NCH.app
 ```
+
+Run `./F1NCH/Tests/run.sh` to check the build on a Mac. The [app guide](F1NCH/README.md#verification) also covers the recorded UI tour.
 
 To build a Universal disk image in the repository folder, run `./F1NCH/package-dmg.sh .` from the repository root. Both builds default to ad-hoc signing. The deployment target is macOS 13 or later.
 
