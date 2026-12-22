@@ -36,6 +36,13 @@ precondition(Sampler.gpuPercent(["GPU Activity(%)": 22]) == 22)
 precondition(Sampler.gpuPercent(["Device Utilization %": 0, "GPU Activity(%)": 22]) == 0)
 precondition(Sampler.gpuPercent(["Device Utilization %": 150]) == nil)
 
+precondition(!MonitorEngine.needsBaseline(elapsed: 31, previous: 30, next: 5))
+precondition(!MonitorEngine.needsBaseline(elapsed: 33, previous: 5, next: 30))
+precondition(MonitorEngine.needsBaseline(elapsed: 91, previous: 30, next: 5))
+precondition(MonitorEngine.needsBaseline(elapsed: 16, previous: 5, next: 5))
+precondition(MonitorEngine.needsBaseline(elapsed: -1, previous: 10, next: 10))
+print("PASS cadence switches preserve valid rate baselines and reject stalls")
+
 let priorClock = (active: UInt64(100), continuous: UInt64(120))
 precondition(Sampler.rateInterval(active: 100, continuous: 120, previous: nil, secondsPerTick: 1) == nil)
 precondition(Sampler.rateInterval(active: 105, continuous: 125, previous: priorClock, secondsPerTick: 1) == 5)

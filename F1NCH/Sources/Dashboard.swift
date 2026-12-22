@@ -43,6 +43,9 @@ private final class DashboardScreen: PanelView {
     private let resume = NSButton(title:"Live",target:nil,action:nil)
     private var peaks: [HistoryPeak] = []
     private var pinned: Date?
+    private var timeline: ScopeTimeline?
+    private var comparison: ComparisonPanel?
+    private let copyComparison = NSButton(title:"Copy",target:nil,action:nil)
     private let machine: String
     let cards = (0..<3).map { _ in GaugeCard() }
     let memoryCard = MemoryCard()
@@ -130,14 +133,19 @@ private final class DashboardScreen: PanelView {
         resume.toolTip = "Clear the pinned time (Esc)"
         resume.action = #selector(returnToLive)
         resume.isHidden = true
-        for button in [peaksButton, resume] {
+        copyComparison.image = NSImage(systemSymbolName:"doc.on.doc", accessibilityDescription:nil)
+        copyComparison.setAccessibilityLabel("Copy comparison")
+        copyComparison.toolTip = "Copy the plotted readings, changes and UTC times as a table."
+        copyComparison.action = #selector(copyReadings)
+        copyComparison.isHidden = true
+        for button in [peaksButton, resume, copyComparison] {
             button.bezelStyle = .rounded
             button.target = self
             button.imagePosition = .imageLeading
             button.font = .systemFont(ofSize:12,weight:.medium)
         }
         rail.peakList.onJump = { [weak self] peak in self?.jump(to: peak) }
-        for v in [rail, heading, host, range, peaksButton, resume, networkTabs, networkTime, networkRefresh, networkCopy, scroll] as [NSView] { addSubview(v) }
+        for v in [rail, heading, host, range, peaksButton, resume, copyComparison, networkTabs, networkTime, networkRefresh, networkCopy, scroll] as [NSView] { addSubview(v) }
         for v in [strip, memoryCard, networkCard] as [NSView] { canvas.addSubview(v) }
         for c in cards { canvas.addSubview(c) }
         networkCard.target = self
@@ -167,20 +175,70 @@ private final class DashboardScreen: PanelView {
         inspect(nil, pinned:false, from:nil)
         window?.makeFirstResponder(nil)
     }
+    @objc private func copyReadings() {
+        guard let report = comparison?.comparison?.report else { return }
+        networkPasteboard.clearContents()
+        let copied = networkPasteboard.setString(report, forType:.string)
+        let status = copied ? "Copied" : "Failed"
+        copyComparison.title = status
+        copyComparison.image = NSImage(systemSymbolName:copied ? "checkmark" : "exclamationmark.triangle", accessibilityDescription:nil)
+        NSAccessibility.post(element:copyComparison, notification:.announcementRequested,
+                             userInfo:[.announcement:status, .priority:NSAccessibilityPriorityLevel.medium.rawValue])
+    }
+    override func cancelOperation(_ sender: Any?) {
+        if pinned != nil { returnToLive() } else { super.cancelOperation(sender) }
+    }
+
     private func inspect(_ date: Date?, pinned lock: Bool, from source: ScopeKind?) {
         let next = lock ? date : nil
         if next != pinned {
+            let wasPinned = pinned != nil
             pinned = next
             rail.peakList.highlight(next)
-            host.stringValue = next.map { "Pinned   " + PanelValue.shortDate.string(from:$0) + "  ·  " + PanelValue.clock.string(from:$0) } ?? machine
-            host.textColor = next == nil ? PanelInk.muted : PanelInk.accent
-            host.toolTip = next == nil ? machine : "Chart values show the pinned time. Summary cards stay live."
-            if resume.isHidden != (next == nil) { needsLayout = true }
+            updateComparison()
+            if wasPinned != (next != nil) { needsLayout = true }
         }
         for kind in active where kind != source { plots[kind]?.follow(date, pinned:lock) }
     }
-    private func clearPeaks() {
-        inspect(nil, pinned:false, from:nil)
+    private func updateComparison() {
+        guard let pinned, let timeline, let live = timeline.points.last else {
+            comparison?.comparison = nil
+            host.stringValue = machine
+            host.textColor = PanelInk.muted
+            host.toolTip = machine
+            return
+        }
+        let point = timeline.point(at:pinned)
+        let data = HistoryComparison(date:pinned, selected:point, live:live, charts:active)
+        if comparison == nil {
+            let panel = ComparisonPanel()
+            canvas.addSubview(panel)
+            comparison = panel
+        }
+        comparison?.comparison = data
+        let stamp = PanelValue.shortDate.string(from:pinned) + " " + PanelValue.clock.string(from:pinned)
+        host.stringValue = "Pinned  " + stamp + (data.resolution == "Sample" ? "" : "  ·  " + data.resolution)
+        host.textColor = PanelInk.accent
+        host.toolTip = host.stringValue + ". Change is live minus pinned. Tables and status readings stay live."
+        if copyComparison.title != "Copy" {
+            copyComparison.title = "Copy"
+            copyComparison.image = NSImage(systemSymbolName:"doc.on.doc", accessibilityDescription:nil)
+        }
+        needsLayout = true
+    }
+
+    func focusPinnedChart() {
+        guard pinned != nil else { return }
+        let charts = active.compactMap { plots[$0] }
+        window?.makeFirstResponder(charts.first(where: { $0.hasData }) ?? charts.first)
+    }
+    func releaseHistory() {
+        timeline = nil
+        clearPeaks()
+        for plot in plots.values { plot.discardHistory() }
+    }
+    private func clearPeaks(keepingPin: Bool = false) {
+        if !keepingPin || pinned == nil { inspect(nil, pinned:false, from:nil) }
         peaks.removeAll()
         peaksButton.isEnabled = false
         rail.peakList.update([],range:"")
@@ -236,7 +294,7 @@ private final class DashboardScreen: PanelView {
     }
     @objc private func openNetwork() { rail.onSelect?(.network) }
     @objc private func rangeChanged() {
-        clearPeaks()
+        clearPeaks(keepingPin:true)
         UserDefaults.standard.set(range.selectedSegment, forKey: "chartRange")
         onRange?()
     }
@@ -245,7 +303,7 @@ private final class DashboardScreen: PanelView {
         changeNetworkPage()
     }
     func choose(_ section: DashboardSection) {
-        clearPeaks()
+        clearPeaks(keepingPin:section != .processes)
         self.section = section
         networkTabs.selectedSegment = NetworkPage.traffic.rawValue
         scroll.contentView.scroll(to:.zero)
@@ -318,17 +376,24 @@ private final class DashboardScreen: PanelView {
         let width = max(1,bounds.width - left - margin)
         let rangeWidth: CGFloat = width < 550 ? 134 : 160
         let rangeLeft = left + width - rangeWidth
-        let iconOnly = width < 610
-        let actionWidth: CGFloat = iconOnly ? 36 : 87
-        peaksButton.isHidden = range.isHidden || pinned != nil
-        resume.isHidden = range.isHidden || pinned == nil
-        for button in [peaksButton, resume] {
+        let inspecting = pinned != nil && !range.isHidden
+        let iconOnly = width < (inspecting ? 750 : 610)
+        let actionWidth: CGFloat = iconOnly ? 34 : 87
+        peaksButton.isHidden = range.isHidden
+        resume.isHidden = !inspecting
+        copyComparison.isHidden = !inspecting
+        var edge = rangeLeft
+        for button in [peaksButton, resume, copyComparison] where !button.isHidden {
             button.imagePosition = iconOnly ? .imageOnly : .imageLeading
-            button.frame = NSRect(x:rangeLeft-actionWidth-8, y:31, width:actionWidth, height:31)
+            edge -= actionWidth + 6
+            button.frame = NSRect(x:edge, y:31, width:actionWidth, height:31)
         }
-        let reserved = !range.isHidden ? rangeWidth+actionWidth+8 : (networkCopy.isHidden ? 0 : 185)
+        let reserved = !range.isHidden ? left+width-edge : (networkCopy.isHidden ? 0 : 185)
         let headingWidth = max(1,width-reserved-10)
-        heading.font = PanelInk.fittedFont(heading.stringValue, width:headingWidth, size:compact ? 25 : 29,
+        let fullTitle = section.title
+        let title = headingWidth < 240 ? section.name : fullTitle
+        if heading.stringValue != title { heading.stringValue = title }
+        heading.font = PanelInk.fittedFont(title, width:headingWidth-7, size:compact ? 25 : 29,
                                            minimum:19, mono:false, weight:.bold)
         heading.frame = NSRect(x:left-1, y:15, width:headingWidth, height:36)
         host.font = PanelInk.fittedFont(host.stringValue, width:headingWidth-5, size:12.5, minimum:10, mono:false, weight:.regular)
@@ -357,6 +422,7 @@ private final class DashboardScreen: PanelView {
         let w = max(1,scroll.contentSize.width - 2*margin)
         let gap: CGFloat = 12
         if detailedNetwork, let networkDetail {
+            comparison?.isHidden = true
             let height = networkDetail.height(at:w)
             networkDetail.frame = NSRect(x:x,y:0,width:w,height:height)
             canvas.setFrameSize(NSSize(width:scroll.contentSize.width,height:max(scroll.contentSize.height,height+margin)))
@@ -367,7 +433,17 @@ private final class DashboardScreen: PanelView {
         let overviewWrap = section == .overview && w < 780
         let otherWrap = section != .overview && !shortMeters && w < 600
         let meters = NSRect(x:x, y:0, width:w, height:meterHeight)
-        if section == .overview {
+        let inspecting = pinned != nil
+        comparison?.isHidden = !inspecting
+        strip.markLive = inspecting && section != .network
+        for card in cards { card.isHidden = inspecting }
+        memoryCard.isHidden = inspecting || (section != .overview && section != .compute)
+        cards[2].isHidden = inspecting || !memoryCard.isHidden
+        networkCard.isHidden = inspecting || section != .overview
+        if inspecting {
+            let height = overviewWrap || otherWrap ? meterHeight*2 + gap : meterHeight
+            comparison?.frame = NSRect(x:x, y:0, width:w, height:height)
+        } else if section == .overview {
             if overviewWrap {
                 inColumns([cards[0],cards[1]], rect:meters, gap:gap)
                 inColumns([memoryCard,networkCard], rect:meters.offsetBy(dx:0,dy:meterHeight+gap), gap:gap)
@@ -445,9 +521,16 @@ private final class DashboardScreen: PanelView {
     }
     func chart(_ time: ScopeTimeline, sample: SystemSample, interval: TimeInterval) {
         guard !detailedNetwork else { return }
-        if let pinned, pinned < time.start || pinned > time.end {
-            inspect(nil, pinned:false, from:nil)
+        if let pinned {
+            // Never replace an exact sample with a different minute mean as history ages.
+            let previous = timeline?.point(at:pinned)
+            let current = time.point(at:pinned)
+            if pinned < time.start || pinned > time.end || previous?.isMinuteAverage != current?.isMinuteAverage {
+                inspect(nil, pinned:false, from:nil)
+            }
         }
+        timeline = time
+        if pinned != nil { updateComparison() }
         for kind in active {
             plots[kind]?.update(time)
             if let pinned { plots[kind]?.follow(pinned, pinned:true) }
@@ -455,10 +538,8 @@ private final class DashboardScreen: PanelView {
         let groups = active.compactMap { plots[$0]?.peaks }
         peaks = groups.flatMap { $0 }
         peaksButton.isEnabled = !peaks.isEmpty
-        let leaders = groups.compactMap(\.first)
-        let secondary = groups.flatMap { $0.dropFirst() }
-        rail.peakList.update(leaders + secondary, range:range.label(forSegment:range.selectedSegment) ?? "")
-        for card in cards where !card.isHidden { card.trend(time) }
+        rail.peakList.update(HistoryPeak.highlights(groups), range:range.label(forSegment:range.selectedSegment) ?? "")
+        for card in cards where !card.isHidden || pinned != nil { card.trend(time) }
         if section == .network {
             let down = peaks.first { $0.metric == .receive }?.value ?? "—"
             let up = peaks.first { $0.metric == .send }?.value ?? "—"
@@ -695,6 +776,7 @@ final class DashboardController: NSWindowController {
         screen.choose(section)
         networkVisibilityChanged()
         if let latest { screen.update(latest,interval:interval); updateHistory() }
+        screen.focusPinnedChart()
         onSectionChange?(section)
     }
     func showSpeedTest() {
@@ -707,7 +789,7 @@ final class DashboardController: NSWindowController {
     }
     func releaseChartData() {
         history.removeAll()
-        for plot in screen.plots.values { plot.discardHistory() }
+        screen.releaseHistory()
     }
     func updateInterval(_ seconds: Double) {
         interval = seconds

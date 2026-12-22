@@ -60,7 +60,7 @@ private final class SensorNameCell: NSTableCellView {
 }
 
 final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
-    private let heading = PanelInk.text("Sensor inventory",size:16,weight:.semibold)
+    private let heading = PanelInk.text("Live sensors",size:16,weight:.semibold)
     private let count = PanelInk.text(size:11,tone:PanelInk.muted)
     private let search = NSSearchField()
     private let groups = NSPopUpButton()

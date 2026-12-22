@@ -306,6 +306,7 @@ final class GaugeCard: DashboardCard {
 
 final class ReadingsStrip: PanelView {
     private var items: [(String,String)] = []
+    var markLive = false { didSet { if oldValue != markLive { needsDisplay = true } } }
     init() {
         super.init(PanelInk.paper, border: true, corners: 14)
         setAccessibilityElement(true); setAccessibilityRole(.group)
@@ -322,13 +323,20 @@ final class ReadingsStrip: PanelView {
         super.draw(dirtyRect)
         guard !items.isEmpty else { return }
         let columns = bounds.width < 600 ? 2 : items.count
-        let width = bounds.width / CGFloat(columns)
+        let inset: CGFloat = markLive ? 49 : 0
+        if markLive {
+            PanelInk.field("Live", in:.init(x:14,y:bounds.midY-8,width:34,height:17),
+                           color:PanelInk.accent,size:12,mono:false,weight:.semibold)
+            PanelInk.rule.setFill()
+            NSRect(x:inset,y:8,width:1,height:bounds.height-16).fill()
+        }
+        let width = (bounds.width-inset) / CGFloat(columns)
         let rowHeight = bounds.height / CGFloat((items.count+columns-1)/columns)
         for (i, item) in items.enumerated() {
-            let x = CGFloat(i % columns)*width, y = CGFloat(i / columns)*rowHeight
+            let x = inset + CGFloat(i % columns)*width, y = CGFloat(i / columns)*rowHeight
             PanelInk.rule.setFill()
             if i % columns > 0 { NSBezierPath(rect:.init(x:x,y:y+8,width:1,height:rowHeight-16)).fill() }
-            if i == columns { NSBezierPath(rect:.init(x:12,y:y,width:bounds.width-24,height:1)).fill() }
+            if i == columns { NSBezierPath(rect:.init(x:inset+12,y:y,width:bounds.width-inset-24,height:1)).fill() }
             PanelInk.field(item.0, in: .init(x:x+16,y:y+5,width:width-25,height:16),
                            color:PanelInk.muted,size:11.5,mono:false,weight:.medium)
             let tone: NSColor
@@ -427,7 +435,7 @@ final class CorePanel: PanelView {
     }
     override func draw(_ dirtyRect:NSRect) {
         super.draw(dirtyRect)
-        PanelInk.field("Logical cores",in:.init(x:16,y:11,width:150,height:22),color:PanelInk.ink,size:16,mono:false,weight:.semibold)
+        PanelInk.field("Live CPU cores",in:.init(x:16,y:11,width:150,height:22),color:PanelInk.ink,size:16,mono:false,weight:.semibold)
     }
 }
 
@@ -490,7 +498,7 @@ final class ReadingList: PanelView, NSTableViewDataSource, NSTableViewDelegate {
     init(_ label: String, columns: [String]) {
         table = TelemetryTable(label: label, height: 30)
         super.init(PanelInk.paper, border:true, corners:14)
-        title.stringValue = label
+        title.stringValue = "Live " + label.prefix(1).lowercased() + label.dropFirst()
         empty.alignment = .center
         table.delegate = self; table.dataSource = self
         for (i, name) in columns.enumerated() {
@@ -540,15 +548,28 @@ final class RankedPanel: PanelView, NSTableViewDataSource, NSTableViewDelegate, 
     private let scroll = NSScrollView(), search = NSSearchField()
     private let rank = PanelSelector(["CPU", "Memory"], label: "Sort processes by")
     private let empty = PanelInk.text("Collecting processes…", size: 12, tone: PanelInk.muted)
+    private let selection = PanelInk.text(size: 12, weight: .medium)
+    private let readings = PanelInk.text(size: 12, weight: .medium, tone: PanelInk.muted)
+    private let reveal = NSButton(title: "Show row", target: nil, action: nil)
     private var candidates: [ProcessSample] = [], rows: [ProcessSample] = []
     private var listed = 0
+    private var reloading = false
     init() {
         super.init(PanelInk.paper, border:true, corners:14)
         rank.target = self; rank.action = #selector(changeRanking)
         rank.toolTip = "Rank processes by CPU use or resident memory, highest first."
         empty.alignment = .center
-        search.placeholderString = "Name or PID"; search.delegate = self
+        search.placeholderString = "Name or #PID"; search.delegate = self
+        search.toolTip = "Search for a name or PID. Use #423 to match only PID 423."
         search.setAccessibilityLabel("Find process by name or PID")
+        search.setAccessibilityHelp(search.toolTip)
+        count.setAccessibilityLabel("Process summary")
+        readings.alignment = .right
+        reveal.target = self
+        reveal.action = #selector(showSelectedRow)
+        reveal.bezelStyle = .rounded
+        reveal.setAccessibilityLabel("Show selected process in list")
+        reveal.toolTip = "Find the selected process at its current rank."
         table.delegate = self; table.dataSource = self
         for (id, title, width) in [("name", "Process", 200), ("pid", "PID", 56), ("cpu", "CPU", 78), ("rss", "Resident memory", 128)] {
             let c = NSTableColumn(identifier: .init(id))
@@ -558,22 +579,37 @@ final class RankedPanel: PanelView, NSTableViewDataSource, NSTableViewDelegate, 
             table.addTableColumn(c)
         }
         table.attach(to: scroll)
-        for v in [title,count,rank,search,scroll,empty] as [NSView] { addSubview(v) }
+        for v in [title,count,rank,search,scroll,empty,selection,readings,reveal] as [NSView] { addSubview(v) }
+        updateSelection()
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {
         super.layout()
-        let width = bounds.width, stacked = width < 660
+        let width = bounds.width, stacked = width < 700
         let controlsY: CGFloat = stacked ? 40 : 17
         let tableY: CGFloat = stacked ? 82 : 65
-        title.frame = .init(x:14,y:11,width:stacked ? 161 : width-390,height:23)
+        let titleWidth = min(156, title.intrinsicContentSize.width.rounded(.up))
+        title.frame = .init(x:14,y:11,width:stacked ? titleWidth : width-390,height:23)
         count.alignment = stacked ? .right : .left
-        count.frame = stacked ? .init(x:174,y:15,width:width-189,height:18) : .init(x:14,y:36,width:width-386,height:18)
+        count.frame = stacked ? .init(x:titleWidth+22,y:15,width:width-titleWidth-37,height:18) : .init(x:14,y:36,width:width-386,height:18)
         let searchX: CGFloat = stacked ? 14 : width-368
         search.frame = .init(x:searchX,y:controlsY,width:width-searchX-158,height:28)
         rank.frame = .init(x:width-146,y:controlsY,width:132,height:28)
-        scroll.frame = .init(x:10,y:tableY,width:width-20,height:bounds.height-tableY-10)
+        let footer: CGFloat = reveal.isHidden ? 0 : 34
+        scroll.frame = .init(x:10,y:tableY,width:width-20,height:bounds.height-tableY-10-footer)
+        // AppKit may leave the first column at its initial width in a newly
+        // attached compact panel, clipping resident memory off the right edge.
+        let columns = table.tableColumns
+        let fixedWidth = columns.dropFirst().reduce(CGFloat(0)) { $0 + $1.width }
+        let spacing = table.intercellSpacing.width * CGFloat(columns.count)
+        let nameWidth = max(columns[0].minWidth, scroll.contentSize.width - fixedWidth - spacing)
+        if columns[0].width != nameWidth { columns[0].width = nameWidth }
         empty.frame = .init(x:14,y:scroll.frame.midY,width:width-28,height:22)
+        if !reveal.isHidden {
+            reveal.frame = .init(x:width-101,y:bounds.height-37,width:88,height:28)
+            readings.frame = .init(x:reveal.frame.minX-190,y:bounds.height-32,width:182,height:18)
+            selection.frame = .init(x:14,y:readings.frame.minY,width:readings.frame.minX-22,height:18)
+        }
     }
     func put(_ sample: SystemSample) {
         candidates = sample.processes; listed = sample.listedProcessCount
@@ -596,11 +632,71 @@ final class RankedPanel: PanelView, NSTableViewDataSource, NSTableViewDelegate, 
         }
         changeRanking()
     }
+    private var selectedProcess: ProcessSample? {
+        rows.indices.contains(table.selectedRow) ? rows[table.selectedRow] : nil
+    }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        if !reloading { updateSelection() }
+    }
+    private func updateSelection() {
+        let process = selectedProcess
+        let hidden = process == nil
+        if reveal.isHidden != hidden {
+            for view in [selection, readings, reveal] as [NSView] { view.isHidden = hidden }
+            needsLayout = true
+        }
+        guard let process else { return }
+        selection.stringValue = "#\(process.pid)   \(process.name)"
+        selection.toolTip = selection.stringValue
+        readings.stringValue = "CPU \(PanelValue.percent(process.cpuPercent))   ·   \(PanelValue.bytes(process.residentBytes))"
+        readings.toolTip = "Selected process CPU and resident memory"
+    }
+    @objc private func showSelectedRow() {
+        guard selectedProcess != nil else { return }
+        window?.makeFirstResponder(table)
+        table.scrollRowToVisible(table.selectedRow)
+    }
+    private func updateSummary(filtered: Bool) {
+        let heading = filtered ? (rows.count == 1 ? "1 match" : "\(rows.count) matches") : "Running processes"
+        if title.stringValue != heading {
+            title.stringValue = heading
+            needsLayout = true
+        }
+        guard filtered, !rows.isEmpty else {
+            count.stringValue = (listed > 0 && !filtered ? "\(rows.count) readable  ·  " : "") + "100% CPU = one core"
+            count.toolTip = nil
+            count.setAccessibilityHelp(nil)
+            return
+        }
+        // A newly started process has no CPU baseline yet. Report coverage
+        // separately for each subtotal instead of counting missing data as zero.
+        func total(_ read: (ProcessSample) -> Double?, format: (Double) -> String) -> String {
+            var sum = 0.0, measured = 0
+            for row in rows {
+                guard let value = read(row), value.isFinite, value >= 0 else { continue }
+                sum += value
+                measured += 1
+            }
+            guard measured > 0 else { return "—" }
+            let coverage = measured == rows.count ? "" : " (\(measured)/\(rows.count))"
+            return format(sum) + coverage
+        }
+        let cpu = total(\.cpuPercent) { PanelValue.percent($0) }
+        let memory = total({ $0.residentBytes.map { Double($0) } }) { PanelValue.scaled($0, suffix: "") }
+        count.stringValue = "Total CPU \(cpu)  ·  Memory \(memory)"
+        count.toolTip = "Totals for matching processes. Counts show how many reported each value. 100% CPU is one core. Resident memory can count shared pages more than once."
+        count.setAccessibilityHelp(count.toolTip)
+    }
     private func reloadRows() {
-        let selected = rows.indices.contains(table.selectedRow) ? rows[table.selectedRow].pid : nil
+        let selected = selectedProcess
         let term = search.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         let byMemory = rank.selectedSegment == 1
-        rows = candidates.filter { term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) || String($0.pid).contains(term) }.sorted { a,b in
+        let pidOnly = term.hasPrefix("#") && term.count > 1 && term.dropFirst().allSatisfy(\.isNumber)
+        let pid = Int32(pidOnly ? String(term.dropFirst()) : term)
+        rows = term.isEmpty ? candidates : candidates.filter {
+            $0.pid == pid || (!pidOnly && $0.name.localizedCaseInsensitiveContains(term))
+        }
+        func precedes(_ a: ProcessSample, _ b: ProcessSample) -> Bool {
             if byMemory {
                 if (a.residentBytes == nil) != (b.residentBytes == nil) { return b.residentBytes == nil }
                 let x = a.residentBytes ?? 0, y = b.residentBytes ?? 0
@@ -611,17 +707,25 @@ final class RankedPanel: PanelView, NSTableViewDataSource, NSTableViewDelegate, 
             }
             return a.pid < b.pid
         }
-        let summary = term.isEmpty ? "\(rows.count) readable" : "\(rows.count) of \(candidates.count)"
-        count.stringValue = listed > 0 ? "\(summary)  ·  100% CPU = one core" : "100% CPU = one core"
+        // The sampler already orders live snapshots by CPU. Filtering keeps that order.
+        if zip(rows, rows.dropFirst()).contains(where: { precedes($1, $0) }) {
+            rows.sort(by: precedes)
+        }
+        updateSummary(filtered: !term.isEmpty)
         let key = byMemory ? "rss" : "cpu"
         for column in table.tableColumns where ["cpu", "rss"].contains(column.identifier.rawValue) {
             let indicator = column.identifier.rawValue == key ? NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Highest first") : nil
             table.setIndicatorImage(indicator, in: column)
         }
+        reloading = true
         table.reloadData()
-        if let selected, let i = rows.firstIndex(where:{$0.pid == selected}) {
+        if let selected, let i = rows.firstIndex(where: {
+            $0.pid == selected.pid && $0.name == selected.name && $0.started == selected.started
+        }) {
             table.selectRowIndexes(IndexSet(integer:i), byExtendingSelection:false)
         } else { table.deselectAll(nil) }
+        reloading = false
+        updateSelection()
         empty.stringValue = candidates.isEmpty ? (listed > 0 ? "No readable processes" : "Collecting processes…") : "No matches. Try another name or PID."
         empty.isHidden = !rows.isEmpty
     }

@@ -7,7 +7,7 @@ final class MonitorEngine {
     private var sampler = Sampler()
     private var timer: DispatchSourceTimer?
     private var timerGeneration = 0
-    private var previousTick: Date?
+    private var previousTick: (uptime: TimeInterval, interval: TimeInterval)?
     private var chartDuration: TimeInterval = 0
     private var needsSensors = false
     private var needsProcesses = false
@@ -47,12 +47,19 @@ final class MonitorEngine {
         }
     }
 
+    static func needsBaseline(elapsed: TimeInterval, previous: TimeInterval, next: TimeInterval) -> Bool {
+        elapsed < 0 || elapsed > 3 * max(previous, next)
+    }
+
     private func tick(interval: Double) {
-        let now = Date()
-        if let last = previousTick, now.timeIntervalSince(last) > 3 * interval || now < last {
+        // A cadence change reschedules from now. A valid tick can span parts of
+        // both intervals. Sampler separately detects sleep using continuous time.
+        let now = ProcessInfo.processInfo.systemUptime
+        if let last = previousTick,
+           Self.needsBaseline(elapsed: now - last.uptime, previous: last.interval, next: interval) {
             sampler = Sampler()
         }
-        previousTick = now
+        previousTick = (now, interval)
         let sample = sampler.sample(includeProcesses: needsProcesses, allProcesses: needsProcesses,
                                     includeSensorInventory: needsSensors)
         history.append(sample)

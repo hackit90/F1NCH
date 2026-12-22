@@ -8,6 +8,9 @@ struct ProcessSample: Codable, Identifiable {
     let name: String
     let cpuPercent: Double?
     let residentBytes: UInt64?
+    // Match process lifetimes across live rankings. Keep the CLI payload unchanged.
+    var started: String? = nil
+    private enum CodingKeys: String, CodingKey { case pid, name, cpuPercent, residentBytes }
 }
 
 struct ProcessSnapshot {
@@ -325,7 +328,7 @@ final class Sampler {
             next[pid] = clock
             let name = String(decoding: fields[8].drop(while: { $0 == 32 || $0 == 9 }), as: UTF8.self)
             rows.append(ProcessSample(pid: pid, name: name,
-                                      cpuPercent: percent, residentBytes: residentKiB * 1024))
+                                      cpuPercent: percent, residentBytes: residentKiB * 1024, started: start))
         }
         previousProcesses = next
         let sortedByCPU = rows.sorted {

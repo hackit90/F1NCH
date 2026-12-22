@@ -3,6 +3,7 @@ import AppKit
 /// A timestamp from a real observation, with its location in the visible range.
 struct HistoryPeak: Equatable {
     let metric: ScopeMetric
+    let magnitude: Double
     let value: String
     let date: Date
     let fraction: CGFloat
@@ -20,6 +21,21 @@ struct HistoryPeak: Equatable {
         case .used: return "Memory"
         default: return metric.name
         }
+    }
+    /// Give each plot a slot before adding a second metric. For paired I/O
+    /// directions, prefer the busier one. The menu still lists measured zeros.
+    static func highlights(_ groups: [[HistoryPeak]]) -> [HistoryPeak] {
+        var leaders: [HistoryPeak] = [], others: [HistoryPeak] = []
+        for group in groups {
+            var candidates = group.filter { $0.magnitude > 0 }
+            if let first = candidates.first, first.metric == .read || first.metric == .receive {
+                candidates.sort { $0.magnitude > $1.magnitude }
+            }
+            guard let leader = candidates.first else { continue }
+            leaders.append(leader)
+            others.append(contentsOf:candidates.dropFirst())
+        }
+        return leaders + others
     }
     var time: String { PanelValue.clock.string(from: date) }
     var label: String { "\(name)   \(value)   ·   \(time)" + (minute ? "   ·   1 min avg" : "") }
