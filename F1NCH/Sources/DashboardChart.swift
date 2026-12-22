@@ -137,6 +137,11 @@ struct ScopeTimeline {
             return s.timestamp.timeIntervalSince(visible[i-1].timestamp) <= max(gaps[i-1], gaps[i])
         }
     }
+    func point(at date: Date) -> SystemSample? {
+        let ratio = date.timeIntervalSince(start) / max(1, end.timeIntervalSince(start))
+        guard let i = nearest(ratio), points[i].timestamp == date else { return nil }
+        return points[i]
+    }
     func nearest(_ ratio: CGFloat) -> Int? {
         guard !fraction.isEmpty else { return nil }
         var lo = 0, hi = fraction.count
@@ -167,7 +172,7 @@ final class ScopePanel: PanelView {
     private var traces: [ScopeTrace] = []
     private var ceiling: Double = 100
     private var pathSize: NSSize = .zero
-    private var hasData: Bool { traces.contains { $0.peak != nil } }
+    var hasData: Bool { traces.contains { $0.peak != nil } }
     private struct Inspection: Equatable {
         let x: CGFloat
         let timestamp: Date
@@ -180,7 +185,7 @@ final class ScopePanel: PanelView {
         return traces.compactMap { trace in
             guard let peak = trace.peak, let index = trace.peakIndex else { return nil }
             let sample = time.points[index]
-            return HistoryPeak(metric: trace.metric, value: kind.format(peak), date: sample.timestamp,
+            return HistoryPeak(metric: trace.metric, magnitude: peak, value: kind.format(peak), date: sample.timestamp,
                                fraction: time.fraction[index], minute: sample.isMinuteAverage)
         }
     }
@@ -287,8 +292,9 @@ final class ScopePanel: PanelView {
         let fraction = (x-p.minX)/p.width
         guard let i = time.nearest(fraction) else { return nil }
         let sample = time.points[i]
-        let when = time.start.addingTimeInterval(fraction*time.end.timeIntervalSince(time.start))
-        if abs(sample.timestamp.timeIntervalSince(when)) > time.tolerance[i]/2 {
+        let when = pinnedDate ?? time.start.addingTimeInterval(fraction*time.end.timeIntervalSince(time.start))
+        let tolerance = pinnedDate == nil ? time.tolerance[i]/2 : 0
+        if abs(sample.timestamp.timeIntervalSince(when)) > tolerance {
             return Inspection(x: x, timestamp: when, index: nil)
         }
         return Inspection(x: p.minX + time.fraction[i]*p.width, timestamp: sample.timestamp, index: i)
@@ -323,12 +329,17 @@ final class ScopePanel: PanelView {
         selectPoint(date)
     }
     private func selectPoint(_ date: Date?) {
-        let previous = inspection, wasPinned = pinnedDate != nil
-        pinnedDate = date
+        // Snap fresh input exactly once, before testing for a redundant move.
+        // A pinned gap must stay a gap even if minute means later move closer.
+        var next: Date?
+        if let date, let time = timeline, date >= time.start, date <= time.end,
+           let i = time.nearest(ratio(for:date,in:time)) {
+            let sample = time.points[i].timestamp
+            next = abs(sample.timeIntervalSince(date)) <= time.tolerance[i]/2 ? sample : date
+        }
+        guard pinnedDate != next || hoverX != nil else { return }
         hoverX = nil
-        guard wasPinned != (date != nil) || previous != inspection else { return }
-        // Snap once so other charts and arrow-key steps use the exact same sample.
-        pinnedDate = inspection?.timestamp
+        pinnedDate = next
         onInspection?(pinnedDate, pinnedDate != nil)
         updateAccessibility()
         NSAccessibility.post(element:self,notification:.valueChanged)
@@ -378,10 +389,14 @@ final class ScopePanel: PanelView {
         }
         if event.keyCode == 115 { selectPoint(time.points.first?.timestamp); return }
         if event.keyCode == 119 { selectPoint(time.points.last?.timestamp); return }
-        let nearest = pinnedDate.flatMap { time.nearest(ratio(for:$0,in:time)) }
         let direction = event.keyCode == 123 ? -1 : 1
-        let index = nearest.map { max(0,min(time.points.count-1,$0+direction)) } ?? (time.points.count-1)
-        selectPoint(time.points[index].timestamp)
+        var index = time.points.count-1
+        if let date = pinnedDate, let nearest = time.nearest(ratio(for:date,in:time)) {
+            // From a gap the nearest point may already be on the requested side.
+            let offset = time.points[nearest].timestamp.timeIntervalSince(date)
+            index = offset * Double(direction) > 0 ? nearest : nearest + direction
+        }
+        selectPoint(time.points[max(0,min(time.points.count-1,index))].timestamp)
     }
     private func rebuildPaths() {
         pathSize = bounds.size
