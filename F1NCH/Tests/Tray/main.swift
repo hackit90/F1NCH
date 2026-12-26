@@ -450,4 +450,55 @@ let inventory = visible("Sensor inventory") as! NSTableView
 check(inventory.numberOfRows == 1, "A legacy CPU summary remains accessible")
 let cpuValue = (inventory.view(atColumn: 2, row: 0, makeIfNecessary: true) as? NSTextField)?.stringValue
 check(cpuValue == "61.5 °C", "Legacy temperatures preserve their units and precision")
+sensorSample.detail?.hardwareSensors = [.init(id:"VX0X",name:"Voltage",group:"Other",value:3.3,unit:"V")]
+dashboard.updateSensors(sensorSample)
+check(inventory.numberOfRows == 1 && sensorGroup.titleOfSelectedItem == "CPU",
+      "An unrelated rail must not hide a known CPU temperature")
 print("PASS F1NCH branding, Speed Test navigation, Sensors card visibility and legacy sensor readings.")
+
+// Exercise the same Find action as Command-F and the production table, using
+// two synthetic keys that differ only in case and a rail with an inferred unit.
+let sensorSearch = visible("Filter sensors") as! NSSearchField
+let resetRanges = visible("Reset sensor ranges") as! NSButton
+sensorGroup.selectItem(withTitle: "All groups")
+check(sensorGroup.sendAction(sensorGroup.action!, to: sensorGroup.target), "Clear the legacy group")
+func updateSensors(_ temperature: Double) {
+    var fixture = sample(40)
+    fixture.detail?.hardwareSensors = [
+        .init(id: "TX1X", name: "Performance zone 1", group: "CPU", value: temperature, unit: "°C"),
+        .init(id: "TX1x", name: "Performance zone 2", group: "CPU", value: 52, unit: "°C"),
+        .init(id: "PX1X", name: "Power", group: "Other", value: 33.9, unit: "W", inferredUnit: true)
+    ]
+    fixture.detail?.fans = [.init(index: 0, rpm: 1200)]
+    dashboard.updateSensors(fixture)
+    page.layoutSubtreeIfNeeded()
+}
+func filterSensors(_ term: String) {
+    dashboard.findInView()
+    guard let editor = sensorSearch.currentEditor() as? NSTextView, window.firstResponder === editor,
+          dashboard.currentSection == .sensors else { fatalError("Find must focus the sensor search field") }
+    editor.insertText(term, replacementRange: editor.selectedRange())
+    page.layoutSubtreeIfNeeded()
+}
+func sensorReading(_ column: Int) -> String? {
+    (inventory.view(atColumn: column, row: 0, makeIfNecessary: true) as? NSTextField)?.stringValue
+}
+updateSensors(54)
+filterSensors("TX1X")
+check(inventory.numberOfRows == 1 && sensorReading(2) == "54.0 °C", "Exact case selects a single channel")
+updateSensors(45)
+check(sensorReading(2) == "45.0 °C" && sensorReading(3) == "45.0" && sensorReading(4) == "54.0",
+      "Filtering preserves current and observed extremes for each key")
+check(resetRanges.sendAction(resetRanges.action!, to: resetRanges.target) &&
+      sensorReading(3) == "45.0" && sensorReading(4) == "45.0", "Reset both extremes to the current value")
+filterSensors("W")
+check(inventory.numberOfRows == 1 && sensorReading(2) == "33.9 W", "Filter a measurement by unit")
+filterSensors("F0Ac")
+check(inventory.numberOfRows == 1 && sensorReading(2) == "1200 RPM", "Find a fan by its tachometer key")
+window.setContentSize(window.contentMinSize)
+page.layoutSubtreeIfNeeded()
+check(inventory.rect(ofColumn: 4).maxX <= inventory.enclosingScrollView!.contentSize.width + 1,
+      "The maximum column fits at minimum window width")
+filterSensors("no-such-sensor")
+check(inventory.numberOfRows == 0, "A search with no matches hides previous values")
+print("PASS sensor Find action, exact keys, units, fan search, min/max, range reset and compact layout.")

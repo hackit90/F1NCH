@@ -214,7 +214,7 @@ final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             edit.addItem(withTitle: name, action: NSSelectorFromString(action), keyEquivalent: key)
         }
         edit.addItem(.separator())
-        edit.addItem(item("Find Process…", #selector(findProcess), key: "f"))
+        edit.addItem(item("Find…", #selector(findInView), key: "f"))
         editItem.submenu = edit
         bar.addItem(editItem)
         let viewItem = NSMenuItem()
@@ -229,6 +229,9 @@ final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let speed = item("Show Speed Test", #selector(showSpeedTest), key: "t")
         speed.keyEquivalentModifierMask = [.command, .shift]
         view.addItem(speed)
+        let connections = item("Show Incoming Connections", #selector(showIncoming), key: "i")
+        connections.keyEquivalentModifierMask = [.command, .shift]
+        view.addItem(connections)
         let panel = item("Show Menu Bar Panel", #selector(showMenuBarPanel), key: "m")
         panel.keyEquivalentModifierMask = [.command, .shift]
         view.addItem(panel)
@@ -255,6 +258,7 @@ final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if menu === settings {
             menu.addItem(item("Find Process…", #selector(findProcess)))
             menu.addItem(item("Show Speed Test", #selector(showSpeedTest)))
+            menu.addItem(item("Show Incoming Connections", #selector(showIncoming)))
             menu.addItem(.separator())
         }
         menu.addItem(tray.metricsMenuItem())
@@ -304,6 +308,16 @@ final class F1NCHApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             default: break
             }
         }
+    }
+
+    @objc private func findInView() {
+        showDashboard()
+        dashboard?.findInView()
+    }
+
+    @objc private func showIncoming() {
+        showDashboard()
+        dashboard?.showIncoming()
     }
 
     @objc private func findProcess() {
@@ -393,8 +407,8 @@ private func writeJSON<T: Encodable>(_ result: T) {
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-let networkCommands = ["--network-json", "--check-gateway", "--trace-route", "--speed-test", "--speed-history"]
-let supportedFlags = Set(networkCommands + ["--sample", "--login-status", "--menu-bar-only", "--enable-login", "--help"])
+let reportCommands = ["--sensors-json", "--network-json", "--check-gateway", "--trace-route", "--speed-test", "--speed-history"]
+let supportedFlags = Set(reportCommands + ["--sample", "--login-status", "--menu-bar-only", "--enable-login", "--help"])
 if let unknown = arguments.first(where: { $0.hasPrefix("--") && !supportedFlags.contains($0) }) {
     fputs("Unknown F1NCH option: \(unknown). See --help.\n", stderr)
     exit(2)
@@ -402,6 +416,7 @@ if let unknown = arguments.first(where: { $0.hasPrefix("--") && !supportedFlags.
 if arguments.contains("--help") {
     print("""
     F1NCH for macOS
+      --sensors-json    Print available hardware measurements and fan readings.
       --network-json    Print a passive local connection snapshot.
       --check-gateway   Send four echo requests to the current default gateway.
       --trace-route     Trace the IPv4 path to Cloudflare 1.1.1.1 (up to 12 hops).
@@ -411,12 +426,14 @@ if arguments.contains("--help") {
       --login-status    Show the launch-at-login status.
       --menu-bar-only   Launch the monitor without opening the dashboard.
     """)
-} else if let command = arguments.first(where: networkCommands.contains) {
+} else if let command = arguments.first(where: reportCommands.contains) {
     guard arguments == [command] else {
-        fputs("Supply one network command without other arguments. See --help.\n", stderr)
+        fputs("Supply one report command without other arguments. See --help.\n", stderr)
         exit(2)
     }
-    if command == "--network-json" {
+    if command == "--sensors-json" {
+        writeJSON(SensorSnapshot.read())
+    } else if command == "--network-json" {
         writeJSON(NetworkSnapshot.read())
     } else if command == "--speed-history" {
         do { writeJSON(try SpeedTestHistory().load()) }

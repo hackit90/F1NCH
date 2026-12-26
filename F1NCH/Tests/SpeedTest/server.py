@@ -38,6 +38,10 @@ class Fixture(BaseHTTPRequestHandler):
         size = int(parse_qs(url.query)["bytes"][0])
         if url.path.startswith("/slow/"):
             time.sleep(0.75)
+        elif size == 0:
+            # A zero-byte loopback response can finish between consecutive
+            # chunks. Give the load probe time to overlap actual data transfer.
+            time.sleep(0.075)
         error = url.path.startswith("/reject/")
         redirect = url.path.startswith("/redirect/")
         if url.path.startswith("/short/") and size > 0:

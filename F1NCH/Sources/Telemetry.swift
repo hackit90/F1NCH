@@ -170,6 +170,29 @@ func systemMemoryPressure() -> String? {
     }
 }
 
+// An explicit sensor-only CLI request must never include mounted volumes,
+// process names or local network data from SystemDetail.
+struct SensorSnapshot: Encodable {
+    let sampledAt: Date
+    let readings: [HardwareSensorReading]
+    let fans: [FanReading]
+    let systemPowerWatts: Double?
+    let cpuTemperatureCelsius: Double?
+    let gpuTemperatureCelsius: Double?
+    let batteryPercent: Double?
+    let thermalState: String?
+
+    static func read() -> Self {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        var detail = SystemDetail(uptimeSeconds:uptime)
+        SlowTelemetry().update(uptime:uptime,detail:&detail,includeSensorInventory:true)
+        return Self(sampledAt:Date(),readings:detail.hardwareSensors ?? [],fans:detail.fans,
+                    systemPowerWatts:detail.systemPowerWatts,cpuTemperatureCelsius:detail.cpuTemperatureCelsius,
+                    gpuTemperatureCelsius:detail.gpuTemperatureCelsius,batteryPercent:detail.batteryPercent,
+                    thermalState:detail.thermalState)
+    }
+}
+
 final class SlowTelemetry {
     private var lastRefresh: Double?
     private var cache = SystemDetail(uptimeSeconds: 0)
@@ -219,7 +242,10 @@ final class SlowTelemetry {
         if let readings = cache.hardwareSensors { return readings }
         if lastRefresh == nil { sensors.read(into: &cache, includeThermals: true) }
         if thermalHID == nil { thermalHID = ThermalHIDReader() }
-        var inventory = sensors.inventory()
+        var inventory = sensors.inventory(fans: cache.fans)
+        if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() {
+            inventory += Self.batteryMeasurements(Self.powerDescriptions(info))
+        }
         let hid = thermalHID?.read() ?? []
         // The single NAND HID endpoint and TH0x describe the same onboard flash.
         let singleNAND = hid.lazy.filter { $0.group == "Storage" }.count == 1 && inventory.contains { $0.id == "TH0x" }
@@ -284,16 +310,37 @@ final class SlowTelemetry {
     private static func readPower(into detail: inout SystemDetail) {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return }
         detail.powerSource = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String?
-        guard let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [AnyObject] else { return }
-        let descriptions = sources.compactMap { IOPSGetPowerSourceDescription(info, $0)?.takeUnretainedValue() as? [String: Any] }
-        readInternalBattery(descriptions, into: &detail)
+        readInternalBattery(powerDescriptions(info), into: &detail)
     }
 
-    static func readInternalBattery(_ sources: [[String: Any]], into detail: inout SystemDetail) {
-        let battery = sources.first { properties in
+    private static func powerDescriptions(_ info: CFTypeRef) -> [[String: Any]] {
+        guard let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [AnyObject] else { return [] }
+        return sources.compactMap { IOPSGetPowerSourceDescription(info, $0)?.takeUnretainedValue() as? [String: Any] }
+    }
+
+    private static func internalBattery(_ sources: [[String: Any]]) -> [String: Any]? {
+        sources.first { properties in
             properties[kIOPSTypeKey] as? String == kIOPSInternalBatteryType &&
                 properties[kIOPSIsPresentKey] as? Bool != false
         }
+    }
+
+    // IOPSKeys.h specifies mV, signed mA and whole degrees Celsius. These
+    // public properties remain available independently of SMC discovery.
+    static func batteryMeasurements(_ sources: [[String: Any]]) -> [HardwareSensorReading] {
+        guard let battery = internalBattery(sources) else { return [] }
+        let fields = [(kIOPSVoltageKey, "Battery voltage", "V", 1_000.0),
+                      (kIOPSCurrentKey, "Battery current", "A", 1_000.0),
+                      (kIOPSTemperatureKey, "Battery temperature", "°C", 1.0)]
+        return fields.compactMap { key, name, unit, divisor in
+            guard let number = battery[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue.rounded() == number.doubleValue else { return nil }
+            return SMCSensor("IOPS:" + key, name, "Battery", unit).reading(number.doubleValue / divisor)
+        }
+    }
+
+    static func readInternalBattery(_ sources: [[String: Any]], into detail: inout SystemDetail) {
+        let battery = internalBattery(sources)
         detail.batteryPercent = nil
         detail.isCharging = battery?[kIOPSIsChargingKey] as? Bool
         detail.isCharged = battery?[kIOPSIsChargedKey] as? Bool
@@ -330,7 +377,13 @@ final class SlowTelemetry {
 // AppleSMC's read-only key protocol is undocumented. Check the response, size and
 // type before interpretation. Unsupported hardware simply contributes no values.
 final class ReadOnlySensors {
-    private var metadata: [String: (size: UInt32, type: String)] = [:]
+    private struct KeyInfo {
+        let size: UInt32
+        let type: String
+        let flags: UInt8
+    }
+    private var metadata: [String: KeyInfo] = [:]
+    private var discovered: [SMCSensor]?
     private var absent = Set<String>()
     private static let brand = sysctlString("machdep.cpu.brand_string")
     private static let isIntel = brand?.hasPrefix("Intel") == true
@@ -351,6 +404,7 @@ final class ReadOnlySensors {
             if connection != 0 { IOServiceClose(connection) }
             connection = 0
             metadata.removeAll()
+            discovered = nil
             absent.removeAll()
             reconnect = false
         }
@@ -412,7 +466,7 @@ final class ReadOnlySensors {
 
     private static let additionalSensors = SMCSensor.catalog(brand: brand)
 
-    func inventory() -> [HardwareSensorReading] {
+    func inventory(fans: [FanReading]) -> [HardwareSensorReading] {
         var readings: [HardwareSensorReading] = []
         readings.reserveCapacity(processorValues.count + Self.additionalSensors.count)
         for bank in [Self.processorSensors.cpu, Self.processorSensors.gpu] {
@@ -424,41 +478,86 @@ final class ReadOnlySensors {
         for sensor in Self.additionalSensors {
             if let row = number(sensor.key).flatMap(sensor.reading) { readings.append(row) }
         }
+        for fan in fans {
+            let target = SMCSensor("F\(fan.index)Tg", "Fan \(fan.index + 1) target", "Cooling", "RPM")
+            if let row = number(target.key).flatMap(target.reading) { readings.append(row) }
+        }
+        // The index is optional. Cache descriptors, never the measured values,
+        // for this connection so reopening Sensors doesn't require a full scan.
+        if discovered == nil { discovered = discover() }
+        for sensor in discovered ?? [] {
+            if let row = number(sensor.key).flatMap(sensor.reading) { readings.append(row) }
+        }
         return readings
     }
 
-    private func number(_ key: String) -> Double? {
-        guard !absent.contains(key) else { return nil }
-        // SMCKeyData ABI: key 0, size 28, type 32, result 40, command 42,
-        // payload 48. Both request and response are fixed 80-byte structures.
+    private func discover() -> [SMCSensor] {
+        guard let count = number("#KEY"), (1...4096).contains(count) else { return [] }
+        var result = [SMCSensor]()
+        var seen = Set((Self.additionalSensors + Self.processorSensors.cpu + Self.processorSensors.gpu).map(\.key))
+        seen.insert("PSTR") // Already sampled on each tick.
+        for index in 0..<UInt32(count) {
+            guard let key = keyAtIndex(index) else { break }
+            guard let channel = SMCSensor.candidate(key), seen.insert(key).inserted,
+                  let info = keyInfo(key),
+                  channel.acceptsDiscovery(type: info.type, size: info.size, flags: info.flags) else { continue }
+            result.append(channel)
+        }
+        return result
+    }
+
+    // SMCKeyData ABI: key 0, size 28, type 32, flags 36, result 40,
+    // command 42, index 44, payload 48. No write commands are available.
+    private enum Command: UInt8 { case read = 5, index = 8, metadata = 9 }
+    private func request<T>(_ command: Command, key: String = "", index: UInt32 = 0, size: UInt32 = 0,
+                            extract: (UnsafeRawBufferPointer) -> T?) -> T? {
+        guard !reconnect else { return nil }
         return withUnsafeTemporaryAllocation(byteCount: 160, alignment: 8) { block in
             block.initializeMemory(as: UInt8.self, repeating: 0)
             let input = UnsafeMutableRawBufferPointer(rebasing: block[..<80])
             let output = UnsafeMutableRawBufferPointer(rebasing: block[80...])
             let code = key.utf8.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
             input.storeBytes(of: code, as: UInt32.self)
-            func request(_ command: UInt8, size: UInt32) -> Bool {
-                input.storeBytes(of: size, toByteOffset: 28, as: UInt32.self)
-                input[42] = command
-                var length = output.count
-                let status = IOConnectCallStructMethod(connection, 2, input.baseAddress, input.count, output.baseAddress, &length)
-                guard status == KERN_SUCCESS, length == output.count else {
-                    reconnect = true
-                    return false
-                }
-                return true
+            input.storeBytes(of: size, toByteOffset: 28, as: UInt32.self)
+            input[42] = command.rawValue
+            input.storeBytes(of: index, toByteOffset: 44, as: UInt32.self)
+            var length = output.count
+            let status = IOConnectCallStructMethod(connection, 2, input.baseAddress, input.count, output.baseAddress, &length)
+            guard status == KERN_SUCCESS, length == output.count else {
+                reconnect = true
+                return nil
             }
-            if metadata[key] == nil {
-                guard request(9, size: 0) else { return nil }
-                // Only kSMCKeyNotFound and unsupported sizes are cached as absent.
-                if output[40] == 0x84 { absent.insert(key); return nil }
-                guard output[40] == 0 else { return nil }
-                let size = output.loadUnaligned(fromByteOffset: 28, as: UInt32.self)
-                guard (1...4).contains(size) else { absent.insert(key); return nil }
-                metadata[key] = (size, String(decoding: output[32..<36].reversed(), as: UTF8.self))
+            if command == .metadata && output[40] == 0x84 { absent.insert(key) }
+            guard output[40] == 0 else { return nil }
+            return extract(UnsafeRawBufferPointer(output))
+        }
+    }
+
+    private func keyAtIndex(_ index: UInt32) -> String? {
+        request(.index, index: index) { String(decoding: $0[..<4].reversed(), as: UTF8.self) }
+    }
+
+    private func keyInfo(_ key: String) -> KeyInfo? {
+        if let info = metadata[key] { return info }
+        guard !absent.contains(key) else { return nil }
+        return request(.metadata, key: key) { output in
+            let size = output.loadUnaligned(fromByteOffset: 28, as: UInt32.self)
+            guard (1...4).contains(size) else { absent.insert(key); return nil }
+            let info = KeyInfo(size: size, type: String(decoding: output[32..<36].reversed(), as: UTF8.self),
+                               flags: output[36])
+            metadata[key] = info
+            return info
+        }
+    }
+
+    private func number(_ key: String) -> Double? {
+        guard let info = keyInfo(key) else { return nil }
+        return request(.read, key: key, size: info.size) { output in
+            let bytes = UnsafeRawBufferPointer(rebasing: output[48..<(48 + Int(info.size))])
+            if key == "#KEY" {
+                guard info.type == "ui32", bytes.count == 4 else { return nil }
+                return Double(UInt32(bigEndian: bytes.loadUnaligned(as: UInt32.self)))
             }
-            guard let info = metadata[key], request(5, size: info.size), output[40] == 0 else { return nil }
-            let bytes = UnsafeRawBufferPointer(rebasing: UnsafeRawBufferPointer(output)[48..<(48 + Int(info.size))])
             return Self.decode(type: info.type, bytes: bytes)
         }
     }

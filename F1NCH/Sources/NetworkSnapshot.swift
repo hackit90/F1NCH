@@ -42,6 +42,36 @@ struct NetworkLinkSnapshot: Codable, Equatable {
     let txErrors: UInt64?
     var mtu: Int? = nil
     var linkRateBps: UInt64? = nil
+    var prefixLengths: [String: Int]? = nil
+    var flags: [String]? = nil
+    var traffic: NetworkLinkCounters? = nil
+
+    func addressesWithPrefixes(_ addresses: [String]) -> [String] {
+        addresses.map { address in
+            guard let length = prefixLengths?[address] else { return address }
+            return "\(address)/\(length)"
+        }
+    }
+}
+
+struct NetworkLinkCounters: Codable, Equatable {
+    let rxBytes, txBytes: UInt64
+    let rxMulticastPackets, txMulticastPackets: UInt64
+    let rxQueueDrops, txQueueDrops: UInt64
+    let collisions: UInt64?
+}
+
+extension NetworkLinkCounters {
+    init(row: ifmibdata, ethernet: Bool) {
+        let data = row.ifmd_data
+        rxBytes = data.ifi_ibytes
+        txBytes = data.ifi_obytes
+        rxMulticastPackets = data.ifi_imcasts
+        txMulticastPackets = data.ifi_omcasts
+        rxQueueDrops = data.ifi_iqdrops
+        txQueueDrops = UInt64(row.ifmd_snd_drops)
+        collisions = ethernet ? data.ifi_collisions : nil
+    }
 }
 
 struct WiFiSnapshot: Codable, Equatable {
@@ -56,6 +86,7 @@ struct WiFiSnapshot: Codable, Equatable {
     var ssid: String? = nil
     var channelWidthMHz: Int? = nil
     var phyMode: String? = nil
+    var transmitPowerMW: Int? = nil
 
     // Some drivers return station mode and open security even when unassociated.
     // A channel alone can also be left over from the last scan.
@@ -65,7 +96,7 @@ struct WiFiSnapshot: Codable, Equatable {
 
     static func radio(interfaceName: String, rssi: Int, noise: Int, channel: Int?,
                       channelBand: CWChannelBand?, security: CWSecurity, rate: Double, ssid: String?,
-                      channelWidth: CWChannelWidth? = nil, phy: CWPHYMode? = nil) -> Self {
+                      channelWidth: CWChannelWidth? = nil, phy: CWPHYMode? = nil, transmitPowerMW: Int? = nil) -> Self {
         // CoreWLAN returns 0 for unavailable RSSI, noise and transmit rate.
         let signal = (-127 ... -1).contains(rssi) ? rssi : nil
         let floor = (-127 ... -1).contains(noise) ? noise : nil
@@ -80,7 +111,8 @@ struct WiFiSnapshot: Codable, Equatable {
                     snrDB: signal.flatMap { s in floor.map { s - $0 } }, channel: channel.flatMap { $0 > 0 ? $0 : nil },
                     band: band, security: securityName(security), txRateMbps: rate.isFinite && rate > 0 ? rate : nil,
                     ssid: ssid.flatMap { $0.isEmpty ? nil : $0 },
-                    channelWidthMHz: channelWidth.flatMap { widths[$0] }, phyMode: phy.flatMap { phyNames[$0] })
+                    channelWidthMHz: channelWidth.flatMap { widths[$0] }, phyMode: phy.flatMap { phyNames[$0] },
+                    transmitPowerMW: transmitPowerMW.flatMap { $0 > 0 ? $0 : nil })
     }
 
     private static let widths: [CWChannelWidth: Int] = [
@@ -125,7 +157,8 @@ struct WiFiSnapshot: Codable, Equatable {
             let result = radio(interfaceName: link.name, rssi: interface.rssiValue(), noise: interface.noiseMeasurement(),
                                channel: channel?.channelNumber, channelBand: channel?.channelBand,
                                security: interface.security(), rate: interface.transmitRate(), ssid: interface.ssid(),
-                               channelWidth: channel?.channelWidth, phy: interface.activePHYMode())
+                               channelWidth: channel?.channelWidth, phy: interface.activePHYMode(),
+                               transmitPowerMW: interface.transmitPower())
             if result.hasAssociationEvidence { return result }
         }
         return nil
@@ -145,14 +178,22 @@ struct NetworkSnapshot: Codable, Equatable {
     let dnsServers: [String]
     let links: [NetworkLinkSnapshot]
     let wifi: WiFiSnapshot?
+    var ipv4Configuration: String? = nil
+    var ipv6Configuration: String? = nil
+    var webProxyModes: [String]? = nil
 
     // Read on the sampler's background queue. Only local OS state is queried.
     static func read() -> Self {
-        let keys = ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6", "State:/Network/Global/DNS"]
+        let keys = ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6", "State:/Network/Global/DNS", "State:/Network/Global/Proxies"]
         let patterns = ["State:/Network/Interface/[^/]+/Link", "State:/Network/Service/[^/]+/DNS"]
         let store = SCDynamicStoreCreate(nil, "F1NCH network" as CFString, nil, nil)
-        let state = store.flatMap {
+        var state = store.flatMap {
             SCDynamicStoreCopyMultiple($0, keys as CFArray, patterns as CFArray) as? [String: [String: Any]]
+        }
+        let setupKeys = ["IPv4", "IPv6"].compactMap { setupKey(state, family: $0) }
+        if let store, !setupKeys.isEmpty,
+           let setup = SCDynamicStoreCopyMultiple(store, setupKeys as CFArray, nil) as? [String: [String: Any]] {
+            state?.merge(setup) { _, new in new }
         }
         let links = readLinks(state: state ?? [:])
         let preferred = primary(state, family: "IPv4") ?? primary(state, family: "IPv6")
@@ -162,6 +203,31 @@ struct NetworkSnapshot: Codable, Equatable {
     private static func primary(_ state: [String: [String: Any]]?, family: String) -> String? {
         let name = state?["State:/Network/Global/" + family]?[kSCDynamicStorePropNetPrimaryInterface as String] as? String
         return name.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    private static func setupKey(_ state: [String: [String: Any]]?, family: String) -> String? {
+        guard let service = state?["State:/Network/Global/" + family]?[kSCDynamicStorePropNetPrimaryService as String] as? String,
+              !service.isEmpty else { return nil }
+        return "Setup:/Network/Service/" + service + "/" + family
+    }
+
+    private static func configuration(_ state: [String: [String: Any]]?, family: String) -> String? {
+        guard let key = setupKey(state, family: family), let method = state?[key]?["ConfigMethod"] as? String else { return nil }
+        switch method {
+        case "Automatic", "BOOTP", "DHCP", "Manual", "PPP", "6to4": return method
+        case "INFORM": return "DHCP with manual address"
+        case "LinkLocal": return "Link-local"
+        case "RouterAdvertisement": return "Router advertisement"
+        default: return nil
+        }
+    }
+
+    private static func webProxyModes(_ settings: [String: Any]?) -> [String]? {
+        guard let settings else { return nil }
+        let switches = [(kSCPropNetProxiesHTTPEnable, "HTTP"), (kSCPropNetProxiesHTTPSEnable, "HTTPS"),
+                        (kSCPropNetProxiesSOCKSEnable, "SOCKS"), (kSCPropNetProxiesProxyAutoConfigEnable, "Auto-config (PAC)"),
+                        (kSCPropNetProxiesProxyAutoDiscoveryEnable, "Auto-discovery")]
+        return switches.compactMap { (settings[$0.0 as String] as? NSNumber)?.boolValue == true ? $0.1 : nil }
     }
 
     static func assemble(state: [String: [String: Any]]?, links: [NetworkLinkSnapshot], wifi: WiFiSnapshot?) -> Self {
@@ -201,7 +267,8 @@ struct NetworkSnapshot: Codable, Equatable {
         return Self(sampledAt: Date(), primaryInterface: uplink, primaryIPv4Interface: v4, primaryIPv6Interface: v6,
                     connectionType: kind, ipv4Addresses: addresses4, ipv6Addresses: addresses6,
                     ipv4Gateway: usableGateway4(gateway4), ipv6Gateway: usableGateway6(gateway6, interface: v6),
-                    dnsServers: dns, links: sorted, wifi: wifi)
+                    dnsServers: dns, links: sorted, wifi: wifi, ipv4Configuration: configuration(state, family: "IPv4"),
+                    ipv6Configuration: configuration(state, family: "IPv6"), webProxyModes: webProxyModes(state?["State:/Network/Global/Proxies"]))
     }
 
     private static func usableGateway4(_ address: String?) -> String? {
@@ -237,6 +304,39 @@ struct NetworkSnapshot: Codable, Equatable {
         var flags: UInt32 = 0
         var v4 = [String]()
         var v6 = [String]()
+        var prefixes = [String: Int]()
+    }
+
+    static func flagNames(_ flags: UInt32) -> [String] {
+        let names = [(IFF_UP, "Up"), (IFF_RUNNING, "Running"), (IFF_LOOPBACK, "Loopback"),
+                     (IFF_POINTOPOINT, "Point-to-point"), (IFF_BROADCAST, "Broadcast"), (IFF_MULTICAST, "Multicast")]
+        return names.compactMap { (flags & UInt32($0.0)) != 0 ? $0.1 : nil }
+    }
+
+    // Darwin may omit trailing zero bytes from a sockaddr netmask. Inspect only
+    // the address portion and reject masks that cannot be represented in CIDR.
+    static func prefixLength(_ mask: UnsafePointer<sockaddr>?, family: Int32) -> Int? {
+        let offset: Int, maximum: Int
+        switch family {
+        case AF_INET:
+            offset = MemoryLayout<sockaddr_in>.offset(of: \.sin_addr)!
+            maximum = 4
+        case AF_INET6:
+            offset = MemoryLayout<sockaddr_in6>.offset(of: \.sin6_addr)!
+            maximum = 16
+        default: return nil
+        }
+        guard let mask else { return nil }
+        let bytes = UnsafeRawBufferPointer(start: mask, count: Int(mask.pointee.sa_len))
+        var prefix = 0, seenZero = false
+        for byte in bytes.dropFirst(offset).prefix(maximum) {
+            for shift in (0..<8).reversed() {
+                if byte & (1 << shift) == 0 { seenZero = true }
+                else if seenZero { return nil }
+                else { prefix += 1 }
+            }
+        }
+        return prefix
     }
 
     private static func readLinks(state: [String: [String: Any]]) -> [NetworkLinkSnapshot] {
@@ -264,15 +364,18 @@ struct NetworkSnapshot: Codable, Equatable {
             var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &buffer, socklen_t(buffer.count),
                               nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            let ip = String(cString: buffer)
+            let raw = String(cString: buffer)
+            let ip = af == AF_INET6 ? scopedIPv6(raw, interface: name) : raw
             if af == AF_INET { addresses[name]?.v4.append(ip) }
-            else { addresses[name]?.v6.append(scopedIPv6(ip, interface: name)) }
+            else { addresses[name]?.v6.append(ip) }
+            if let prefix = prefixLength(entry.ifa_netmask, family: af) { addresses[name]?.prefixes[ip] = prefix }
         }
         return addresses.map { name, info in
             let active = state["State:/Network/Interface/" + name + "/Link"]?[kSCPropNetLinkActive as String] as? Bool
             let up = (info.flags & UInt32(IFF_UP)) != 0
             let running = (info.flags & UInt32(IFF_RUNNING)) != 0
-            let data = counts[name]
+            let row = counts[name]
+            let data = row?.ifmd_data
             let type = NetworkLinkType.classify(name, hardware: types[name])
             let connected = up && (active ?? running)
             let mtu = data.flatMap { $0.ifi_mtu > 0 ? Int($0.ifi_mtu) : nil }
@@ -285,13 +388,14 @@ struct NetworkSnapshot: Codable, Equatable {
                                        ipv4Addresses: info.v4, ipv6Addresses: info.v6,
                                        rxPackets: data?.ifi_ipackets, txPackets: data?.ifi_opackets,
                                        rxErrors: data?.ifi_ierrors, txErrors: data?.ifi_oerrors,
-                                       mtu: mtu, linkRateBps: lineRate)
+                                       mtu: mtu, linkRateBps: lineRate, prefixLengths: info.prefixes,
+                                       flags: flagNames(info.flags), traffic: row.map { NetworkLinkCounters(row: $0, ethernet: type == .ethernet) })
         }
     }
 
     // ifaddrs carries 32-bit counters on Darwin. The kernel's interface MIB
     // provides 64-bit packet and error counters, even on long-running links.
-    private static func packetCounters() -> [String: if_data64] {
+    private static func packetCounters() -> [String: ifmibdata] {
         var mib = [CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_IFALLDATA, 0, IFDATA_GENERAL]
         let levels = UInt32(mib.count), stride = MemoryLayout<ifmibdata>.stride
         var size = 0
@@ -300,10 +404,10 @@ struct NetworkSnapshot: Codable, Equatable {
         size = rows.count * stride
         let result = rows.withUnsafeMutableBufferPointer { sysctl(&mib, levels, $0.baseAddress, &size, nil, 0) }
         guard result == 0 else { return [:] }
-        var counters = [String: if_data64]()
+        var counters = [String: ifmibdata]()
         for row in rows.prefix(size / stride) {
             let name = withUnsafeBytes(of: row.ifmd_name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            counters[name] = row.ifmd_data
+            counters[name] = row
         }
         return counters
     }

@@ -1,14 +1,60 @@
 import CoreWLAN
+import Darwin
 import Foundation
 import SystemConfiguration
 
+var checks = 0
 func check(_ value: @autoclosure () -> Bool, _ description: String) {
     if !value() { fatalError(description) }
+    checks += 1
 }
+
+func prefix4(_ bytes: [UInt8], length: UInt8? = nil) -> Int? {
+    var mask = sockaddr_in()
+    mask.sin_len = length ?? UInt8(MemoryLayout<sockaddr_in>.size)
+    withUnsafeMutableBytes(of: &mask.sin_addr) { $0.copyBytes(from: bytes) }
+    return withUnsafePointer(to: &mask) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { NetworkSnapshot.prefixLength($0, family: AF_INET) }
+    }
+}
+
+func prefix6(_ bytes: [UInt8]) -> Int? {
+    var mask = sockaddr_in6()
+    mask.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+    withUnsafeMutableBytes(of: &mask.sin6_addr) { $0.copyBytes(from: bytes) }
+    return withUnsafePointer(to: &mask) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { NetworkSnapshot.prefixLength($0, family: AF_INET6) }
+    }
+}
+
+check(prefix4([255, 255, 255, 192]) == 26 && prefix4([255, 255, 255, 255]) == 32, "IPv4 prefix lengths")
+check(prefix4([0, 0, 0, 0]) == 0 && prefix4([255, 0, 1, 0]) == nil, "IPv4 zero and noncontiguous masks")
+check(prefix4([255, 255, 255, 255], length: 6) == 16, "Short sockaddr omits trailing zero octets")
+check(prefix6([UInt8](repeating: 255, count: 8) + [128] + [UInt8](repeating: 0, count: 7)) == 65,
+      "Non-octet IPv6 prefix lengths")
+check(prefix6([UInt8](repeating: 255, count: 16)) == 128 && NetworkSnapshot.prefixLength(nil, family: AF_INET6) == nil,
+      "IPv6 full and missing masks")
+check(NetworkSnapshot.flagNames(UInt32(IFF_UP | IFF_POINTOPOINT | IFF_MULTICAST)) == ["Up", "Point-to-point", "Multicast"],
+      "Report only enabled interface flags")
+var row = ifmibdata()
+row.ifmd_data.ifi_ibytes = 1 << 48
+row.ifmd_data.ifi_obytes = 1 << 39
+row.ifmd_data.ifi_imcasts = 123
+row.ifmd_data.ifi_omcasts = 42
+row.ifmd_data.ifi_iqdrops = 0
+row.ifmd_snd_drops = 6
+row.ifmd_data.ifi_collisions = 1
+let counters = NetworkLinkCounters(row: row, ethernet: true)
+check(counters == NetworkLinkCounters(rxBytes: 1 << 48, txBytes: 1 << 39, rxMulticastPackets: 123,
+                                      txMulticastPackets: 42, rxQueueDrops: 0, txQueueDrops: 6, collisions: 1)
+      && NetworkLinkCounters(row: row, ethernet: false).collisions == nil, "Driver counters keep their width, meaning and direction")
 
 let host = NetworkLinkSnapshot(name: "en8", type: .ethernet, isUp: true,
                                ipv4Addresses: ["192.0.2.12"], ipv6Addresses: ["fe80::14%en8"],
-                               rxPackets: 1 << 38, txPackets: 1 << 36, rxErrors: 4, txErrors: 0)
+                               rxPackets: 1 << 38, txPackets: 1 << 36, rxErrors: 4, txErrors: 0,
+                               prefixLengths: ["192.0.2.12": 26, "fe80::14%en8": 64], flags: ["Up"], traffic: counters)
+check(host.addressesWithPrefixes(host.ipv6Addresses + ["2001:db8::3"]) == ["fe80::14%en8/64", "2001:db8::3"],
+      "Address prefixes belong to the exact interface address and may be unavailable")
 let tunnel = NetworkLinkSnapshot(name: "utun9", type: .vpn, isUp: true,
                                  ipv4Addresses: [], ipv6Addresses: ["2001:db8:8::2"],
                                  rxPackets: nil, txPackets: nil, rxErrors: nil, txErrors: nil)
@@ -35,6 +81,20 @@ check(split.dnsServers == ["::1", "192.0.2.53"] && split.links.first?.name == "e
       "Default DNS preserves search order and suppresses primary-service fallbacks when already known")
 check(split.wifi == nil && split.links[0].rxPackets == 1 << 38 && split.links[1].rxErrors == nil,
       "No Wi-Fi is valid, counters keep 64 bits and unavailable counters stay unknown")
+let proxyKey = "State:/Network/Global/Proxies"
+let configured = NetworkSnapshot.assemble(state: [
+    state4: link4, state6: ["PrimaryService": "second", "PrimaryInterface": "utun9"],
+    "Setup:/Network/Service/primary/IPv4": ["ConfigMethod": "DHCP"],
+    "Setup:/Network/Service/second/IPv6": ["ConfigMethod": "RouterAdvertisement"],
+    "Setup:/Network/Service/primary/IPv6": ["ConfigMethod": "Manual"],
+    proxyKey: ["HTTPEnable": 1, "HTTPSEnable": 0, "ProxyAutoConfigEnable": 1, "HTTPProxy": "example.invalid"]
+], links: [host, tunnel], wifi: nil)
+check(configured.ipv4Configuration == "DHCP" && configured.ipv6Configuration == "Router advertisement",
+      "Resolve each address configuration from its family’s primary service")
+check(configured.webProxyModes == ["HTTP", "Auto-config (PAC)"] && split.webProxyModes == nil,
+      "Only enabled global web proxy modes are exposed; missing settings remain unknown")
+let emptyProxy = NetworkSnapshot.assemble(state: [proxyKey: [:]], links: [], wifi: nil)
+check(emptyProxy.webProxyModes == [], "Known empty proxy configuration")
 let serviceDNS = NetworkSnapshot.assemble(state: [state4: link4, service: ["ServerAddresses": ["192.0.2.54"]]],
                                           links: [host], wifi: nil)
 check(serviceDNS.dnsServers == ["192.0.2.54"] && serviceDNS.ipv6Addresses == host.ipv6Addresses,
@@ -55,15 +115,15 @@ check(NetworkLinkType.classify("en1", hardware: kSCNetworkInterfaceTypeIEEE80211
 
 let radio = WiFiSnapshot.radio(interfaceName: "en7", rssi: -56, noise: -91, channel: 149,
                                channelBand: .band5GHz, security: .wpa3Personal, rate: 1200, ssid: nil,
-                               channelWidth: .width80MHz, phy: .mode11ax)
+                               channelWidth: .width80MHz, phy: .mode11ax, transmitPowerMW: 32)
 check(radio.snrDB == 35 && radio.rssiDBm == -56 && radio.noiseDBm == -91 && radio.channel == 149 &&
       radio.channelWidthMHz == 80 && radio.phyMode == "802.11ax" && radio.hasAssociationEvidence &&
-      radio.band == "5 GHz" && radio.txRateMbps == 1200 && radio.security == "WPA3 Personal" && radio.ssid == nil,
+      radio.band == "5 GHz" && radio.txRateMbps == 1200 && radio.security == "WPA3 Personal" && radio.ssid == nil && radio.transmitPowerMW == 32,
       "An associated Wi-Fi link exposes available radio data with a hidden name")
 let partial = WiFiSnapshot.radio(interfaceName: "en7", rssi: -56, noise: 0, channel: nil, channelBand: nil,
-                                 security: .unknown, rate: 0, ssid: "")
+                                 security: .unknown, rate: 0, ssid: "", transmitPowerMW: 0)
 check(partial.snrDB == nil && partial.noiseDBm == nil && partial.channel == nil && partial.band == nil &&
-      partial.security == nil && partial.txRateMbps == nil && partial.ssid == nil,
+      partial.security == nil && partial.txRateMbps == nil && partial.ssid == nil && partial.transmitPowerMW == nil,
       "Missing signals are not measurements and unknown security does not mean open")
 let unassociated = WiFiSnapshot.radio(interfaceName: "en7", rssi: 0, noise: 0, channel: 36, channelBand: .band5GHz,
                                       security: .none, rate: 0, ssid: nil)
@@ -74,8 +134,12 @@ check(open.hasAssociationEvidence && open.security == "Open", "Connected open ne
 let encoded = try JSONEncoder().encode(split)
 let decoded = try JSONDecoder().decode(NetworkSnapshot.self, from: encoded)
 check(decoded == split, "The transient sample can be serialized without losing nested values")
+let old = Data(#"{"name":"lo0","type":"other","isUp":true,"ipv4Addresses":[],"ipv6Addresses":[]}"#.utf8)
+let legacy = try JSONDecoder().decode(NetworkLinkSnapshot.self, from: old)
+check(legacy.prefixLengths == nil && legacy.traffic == nil && legacy.flags == nil,
+      "Earlier snapshots have unknown supplemental link information")
 let live = NetworkSnapshot.read()
 if let name = live.primaryInterface {
     check(live.links.contains { $0.name == name }, "The live primary interface should exist")
 }
-print("PASS dual-stack, IPv6/VPN, link-local scope, DNS fallback, offline and unknown routes, 64-bit counters, Wi-Fi signals and live acquisition")
+print("PASS \(checks) network snapshot checks")
