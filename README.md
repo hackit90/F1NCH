@@ -1,71 +1,51 @@
-# F1NCH
+# F1NCH for Mac
 
-A native macOS menu bar monitor for CPU, GPU, memory, storage, sensors and network activity. Pin a spike, follow the busiest process or check which apps are listening for connections.
+F1NCH is a free, open-source macOS menu bar monitor. Choose the readings you want to see, then click a peak in the dashboard to compare CPU, GPU, memory, disk and network activity at the same moment.
 
-**[Download F1NCH 5.3 for Mac](https://github.com/hackit90/F1NCH/releases/download/v5.3/F1NCH-5.3-universal.dmg)** · [Release notes and checksum](https://github.com/hackit90/F1NCH/releases/tag/v5.3) · [User guide](F1NCH/README.md) · [Deutsch](README.de.md)
+**[Download F1NCH 5.3 for Mac](https://github.com/hackit90/F1NCH/releases/download/v5.3/F1NCH-5.3-universal.dmg)** · [Verify the download](F1NCH/Validation-5.3.md#verify-the-download) · [User guide](F1NCH/README.md)
 
-macOS 13 or later · Apple silicon and Intel · Ad hoc signed, without Apple notarization
+Requires macOS 13 or later on Apple silicon or Intel. The download is ad hoc signed and has no Apple notarization. [If macOS blocks the app](https://support.apple.com/102445)
 
-![F1NCH dashboard comparing a pinned CPU peak with live readings across CPU, disk and network charts](F1NCH/Previews/Peak-Moments.png)
+<p>
+  <a href="F1NCH/Previews/Menu-Bar.png"><img src="F1NCH/Previews/Menu-Bar.png" width="25%" alt="Menu bar panel with CPU load, memory pressure, free space, traffic, temperatures and power"></a>
+  <a href="F1NCH/Previews/Peak-Moments.png"><img src="F1NCH/Previews/Peak-Moments.png" width="73%" alt="Dashboard comparing a pinned CPU peak with live disk and network readings"></a>
+</p>
 
-[Light appearance](F1NCH/Previews/Overview-Light.png) · [Dark appearance](F1NCH/Previews/Overview-Dark.png) · [Menu bar panel](F1NCH/Previews/Menu-Bar.png) · [Compact comparison](F1NCH/Previews/Comparison-Compact.png)
+In this example, the dashboard shows disk reads of 4.5 MiB/s at the CPU peak. Both views use sample data.
 
-## Install
+## Quick start
 
-1. Download the Universal DMG above. No GitHub account is needed. To [verify the download](F1NCH/Validation-5.3.md#verify-the-download), save `SHA256SUMS.txt` from the same release beside it.
-2. Quit any running copy of F1NCH, Fluxfinch or Studio Gauge. Open the disk image and drag **F1NCH** into **Applications**. Use the same Applications folder when upgrading.
-3. Open F1NCH from Applications. If macOS blocks the downloaded app, review [Apple’s guidance](https://support.apple.com/102445) or [build from source](#build).
+1. Open the DMG, drag **F1NCH** into **Applications** and launch it. Quit any running copy before updating.
+2. Right-click a reading and open **Menu Bar Readouts** to choose which graphs and values stay visible.
+3. Click a reading to open the panel. Shift-click to jump to its dashboard page. F1NCH stays in the menu bar when you close the window.
 
-Click a menu bar reading to see the live panel. Shift-click it to jump to its dashboard page. Closing the window leaves monitoring in the menu bar. **Start at Login** is optional.
+The [5.4 source build](#build) adds CPU and GPU temperatures in the menu bar, sensor favorites and a data meter for each network interface.
 
-## Find what changed
+## An open-source alternative to iStat Menus
 
-| Question | Where to look |
+If you use [iStat Menus](https://bjango.com/mac/istatmenus/) to track hardware and network activity, here’s how to do that in the current F1NCH source build.
+
+| Task | How to do it in F1NCH |
 | --- | --- |
-| What happened when the Mac slowed down? | [Overview → Peaks](F1NCH/README.md#investigate-a-spike) compares a point in the last 24 hours with live readings. |
-| Which process is using CPU or memory? | [Processes](F1NCH/README.md#follow-a-process) **⌘5** tracks a selected row as rankings change. |
-| How hot did a sensor get? | [Sensors](F1NCH/README.md#sensors) **⌘4** shows current, minimum and maximum readings. Search by name, key or unit. |
-| Is the problem on the local link? | [Network](F1NCH/README.md#network-diagnostics) **⌘6** shows interface errors, queue drops, Wi-Fi readings and gateway tests. |
-| Does latency rise during an upload? | [Speed Test](F1NCH/README.md#speed-test) **⇧⌘T** compares idle and loaded latency and saves completed results. |
-| Which app opened a port? | [Incoming](F1NCH/README.md#incoming-connections) **⇧⌘I** shows visible TCP listeners and likely incoming sessions when you turn on **Monitor**. |
+| Investigate a slowdown | Pick a [CPU, disk or network peak](F1NCH/README.md#investigate-a-spike) from up to 24 hours of local history. Older points are one-minute averages. |
+| Find a busy app | Sort [live processes](F1NCH/README.md#follow-a-process) by CPU or memory. Select a row to follow it as rankings change. |
+| Track heat and power | Star your favorite [sensors](F1NCH/README.md#sensors) and reset all ranges before a workload. Available temperatures, fan speeds and power readings depend on your Mac. Fan speeds are read-only. |
+| Measure data usage | Start a [data meter](F1NCH/README.md#measure-data-usage) on one interface to see bytes received and sent. Check Wi-Fi signal and packet errors separately. |
+| Check incoming connections | Turn on [TCP monitoring](F1NCH/README.md#incoming-connections) to see listeners and likely inbound sessions. Optional macOS firewall rules apply to an entire app. Existing sessions can continue. |
 
-## New in 5.3
-
-The sensor inventory discovers more read-only channels and marks inferred units. Network details include address prefixes, interface flags, multicast counts and Wi-Fi transmit power where available.
-
-![Incoming view with a new simulated connection, its local and remote addresses, and the selected app’s controls](F1NCH/Previews/Incoming.png)
-
-**Incoming** starts with socket monitoring off. It infers direction from a matching listener. You can [block new connections to a supported app](F1NCH/README.md#block-an-app) after confirmation and administrator authorization. The rule covers the whole app. Existing sessions may continue.
-
-All previews use demonstration data. [Sensor inventory](F1NCH/Previews/Sensors.png) · [Interface counters](F1NCH/Previews/Connection.png) · [Speed test](F1NCH/Previews/Speed-Test.png)
-
-## Data and permissions
-
-History stays on your Mac. The Incoming list clears when the view is hidden. Firewall rules persist in macOS until changed. Gateway checks, route traces and speed tests send traffic only when started. A full speed test can transfer about 242 MB of payload.
-
-[What is stored and shared](F1NCH/README.md#sampling-and-storage) · [Command-line reports](F1NCH/CLI.md) · [5.3 test coverage and limits](F1NCH/Validation-5.3.md)
+[Chart history stays on your Mac](F1NCH/README.md#sampling-and-storage). Gateway checks, route traces and [speed tests](F1NCH/README.md#speed-test) send traffic on request. Review exported diagnostics before sharing them.
 
 ## Build
 
-Install Apple’s Command Line Tools. Run these commands in Terminal to build the tagged release.
+With Apple’s Command Line Tools installed, run these commands in Terminal.
 
 ```sh
-git clone --branch v5.3 https://github.com/hackit90/F1NCH.git
+git clone https://github.com/hackit90/F1NCH.git
 cd F1NCH
 ./F1NCH/build.sh
 open F1NCH/build/F1NCH.app
 ```
 
-From the same directory, run `./F1NCH/Tests/run.sh` for the regression suites or `./F1NCH/package-dmg.sh` to build a local disk image. Omit `--branch v5.3` to work on the latest source. [Build and signing options](F1NCH/README.md#build-and-run)
+Run `./F1NCH/Tests/run.sh` from the same folder for the regression tests.
 
-## Upgrading from Fluxfinch
-
-The bundle identifier and local history paths are unchanged. Check your history before removing the old app. If you use the optional network helper, [update it from the new disk image](F1NCH/CLI.md#optional-network-helper).
-
-## Performance
-
-The [5.0 and 5.1 comparison](F1NCH/Validation.md) covers earlier builds. It does not establish performance for 5.3. [Download the interactive report](https://github.com/hackit90/F1NCH/releases/download/v5.1/F1NCH-5.1-Performance.html) to open it offline, or [reproduce the measurements](F1NCH/Tests/Performance/README.md).
-
-## License
-
-[MIT](LICENSE). Keep the copyright and permission notices with copies or substantial portions of the software. [Third-party notices](F1NCH/Resources/ThirdPartyNotices.txt) credit Stats and swift-soc-metrics.
+[Build and signing](F1NCH/README.md#build-and-run) · [Command line](F1NCH/CLI.md) · [Release checks](F1NCH/Validation-5.4.md) · [MIT license](LICENSE) · [Third-party notices](F1NCH/Resources/ThirdPartyNotices.txt)

@@ -2,7 +2,15 @@ import AppKit
 import CoreText
 
 enum TrayMetric: String, CaseIterable {
-    case cpu, gpu, ram, disk, network, power
+    case cpu, gpu, ram, disk, network, power, cpuTemp, gpuTemp
+
+    // Match the processor summary's valid range, including restored history.
+    static let processorTemperatures = 10.0..<150.0
+
+    static func selection(from saved: [String]?) -> Set<Self> {
+        guard let saved else { return [.cpu, .ram, .power] }
+        return Set(saved.compactMap(Self.init(rawValue:)))
+    }
 
     var title: String {
         switch self {
@@ -12,6 +20,8 @@ enum TrayMetric: String, CaseIterable {
         case .disk: return "Disk I/O"
         case .network: return "Network I/O"
         case .power: return "System Power"
+        case .cpuTemp: return "CPU Temperature"
+        case .gpuTemp: return "GPU Temperature"
         }
     }
 
@@ -23,6 +33,7 @@ enum TrayMetric: String, CaseIterable {
         case .disk: return "internaldrive"
         case .network: return "network"
         case .power: return "bolt"
+        case .cpuTemp, .gpuTemp: return "thermometer.medium"
         }
     }
 
@@ -34,6 +45,8 @@ enum TrayMetric: String, CaseIterable {
         case .disk: return "Combined disk reads and writes per second"
         case .network: return "Combined downloads and uploads per second"
         case .power: return "Measured total system power in watts"
+        case .cpuTemp: return "Hottest reported CPU temperature in degrees Celsius"
+        case .gpuTemp: return "Hottest reported GPU temperature in degrees Celsius"
         }
     }
 
@@ -45,6 +58,8 @@ enum TrayMetric: String, CaseIterable {
         case .disk: return "DISK"
         case .network: return "NET"
         case .power: return "POWER"
+        case .cpuTemp: return "CPU °C"
+        case .gpuTemp: return "GPU °C"
         }
     }
 
@@ -54,6 +69,7 @@ enum TrayMetric: String, CaseIterable {
         case .power: return max(100, ceil(peak / 25) * 25)
         case .disk, .network: return max(1, peak)
         case .cpu, .gpu, .ram: return 100
+        case .cpuTemp, .gpuTemp: return Self.processorTemperatures.upperBound
         }
     }
 
@@ -62,7 +78,7 @@ enum TrayMetric: String, CaseIterable {
         case .cpu, .gpu, .ram: return .compute
         case .disk: return .io
         case .network: return .network
-        case .power: return .sensors
+        case .power, .cpuTemp, .gpuTemp: return .sensors
         }
     }
 }
@@ -110,6 +126,8 @@ struct TrayPoint {
     let receive: Double?
     let send: Double?
     let systemPowerWatts: Double?
+    private let cpuTemperature: Double?
+    private let gpuTemperature: Double?
     private let cadence: TimeInterval?
 
     init(_ sample: SystemSample) {
@@ -130,6 +148,8 @@ struct TrayPoint {
         receive = sample.networkInBytesPerSecond
         send = sample.networkOutBytesPerSecond
         systemPowerWatts = sample.detail?.systemPowerWatts.flatMap { $0.isFinite && $0 > 0 && $0 < 2000 ? $0 : nil }
+        cpuTemperature = sample.detail?.cpuTemperatureCelsius.flatMap { TrayMetric.processorTemperatures.contains($0) ? $0 : nil }
+        gpuTemperature = sample.detail?.gpuTemperatureCelsius.flatMap { TrayMetric.processorTemperatures.contains($0) ? $0 : nil }
     }
 
     func value(_ metric: TrayMetric) -> Double? {
@@ -144,6 +164,8 @@ struct TrayPoint {
             guard let receive, let send else { return nil }
             return receive + send
         case .power: return systemPowerWatts
+        case .cpuTemp: return cpuTemperature
+        case .gpuTemp: return gpuTemperature
         }
     }
 
@@ -152,6 +174,11 @@ struct TrayPoint {
         if metric == .power {
             guard let watts = systemPowerWatts else { return "—" }
             return String(format: compact && watts >= 10 ? "%.0f W" : "%.1f W", watts)
+        }
+        if metric == .cpuTemp || metric == .gpuTemp {
+            guard let degrees = value(metric) else { return "—" }
+            // The fixed label carries °C even with the number hidden.
+            return String(format: compact ? "%.1f" : "%.1f °C", degrees)
         }
         return TrayFormat.percent(value(metric), precise: !compact)
     }
@@ -186,8 +213,8 @@ struct StatusInk {
         let pastel: UInt32
         let strong: UInt32
         switch metric {
-        case .cpu:     (pastel, strong) = (0xC1BEFF, 0x513A8B)
-        case .gpu:     (pastel, strong) = (0xFFB7CF, 0x90224F)
+        case .cpu, .cpuTemp: (pastel, strong) = (0xC1BEFF, 0x513A8B)
+        case .gpu, .gpuTemp: (pastel, strong) = (0xFFB7CF, 0x90224F)
         case .ram:     (pastel, strong) = (0x5BE4D4, 0x00574E)
         case .disk:    (pastel, strong) = (0xFFB69D, 0x873619)
         case .network: (pastel, strong) = (0x93D8FF, 0x124A7E)
@@ -214,6 +241,7 @@ struct TrayReadoutLayout: Equatable {
             case .cpu, .gpu, .ram: maximum = "100%"
             case .disk, .network: maximum = "1023M"
             case .power: maximum = "1999 W"
+            case .cpuTemp, .gpuTemp: maximum = "150.0"
             }
             return (metric, (advance(metric.shortName, font: titleFont),
                              advance(maximum, font: valueFont), maximum.utf8.count))
@@ -294,7 +322,7 @@ struct StatusColumn: Equatable {
         // here too, without allocating a temporary array of every observation.
         let peak: Double?
         switch metric {
-        case .cpu, .gpu, .ram: peak = nil
+        case .cpu, .gpu, .ram, .cpuTemp, .gpuTemp: peak = nil
         case .disk, .network, .power: peak = points.lazy.compactMap { $0.value(metric) }.max()
         }
         let top = metric.graphMaximum(peak: peak)
@@ -435,7 +463,7 @@ struct StatusColumn: Equatable {
             for y in stride(from: rect.minY + 2, to: rect.maxY, by: 3.2) {
                 NSRect(x: rect.minX, y: y, width: rect.width, height: 0.8).fill()
             }
-        case .network, .power: break
+        case .network, .power, .cpuTemp, .gpuTemp: break
         }
     }
 
@@ -549,9 +577,7 @@ final class TrayController: NSObject, NSMenuDelegate, NSPopoverDelegate {
     init(settingsMenu: NSMenu, openDashboard: @escaping () -> Void) {
         self.settingsMenu = settingsMenu
         self.openDashboard = openDashboard
-        if let saved = UserDefaults.standard.stringArray(forKey: Self.preference) {
-            selected = Set(saved.compactMap(TrayMetric.init(rawValue:)))
-        } else { selected = [.cpu, .ram, .power] }
+        selected = TrayMetric.selection(from: UserDefaults.standard.stringArray(forKey: Self.preference))
         super.init()
         visible = TrayMetric.allCases.filter { selected.contains($0) }
         if let button = status.button {
@@ -810,6 +836,9 @@ final class TrayController: NSObject, NSMenuDelegate, NSPopoverDelegate {
         }
         if let scale = columns.first(where: { $0.metric == .power })?.powerScale {
             information.append("Power scale 0–" + String(Int(scale)) + " W")
+        }
+        if mode != .values && (selected.contains(.cpuTemp) || selected.contains(.gpuTemp)) {
+            information.append("Temperature scale 0–" + String(Int(TrayMetric.processorTemperatures.upperBound)) + " °C")
         }
         information.append("Click for live resources · Shift-click a metric for details · Control-click for options")
         let tip = information.joined(separator: "\n")

@@ -44,7 +44,7 @@ enum Surface {
     lazy var dashboard = makeDashboard()
 
     func makeDashboard() -> DashboardController {
-        let controller = DashboardController(machine: "Mac Studio  ·  Apple M4 Max  ·  16 CPU cores", readNetwork: network.read,
+        let controller = DashboardController(machine: "Demo Mac  ·  Sample data", readNetwork: network.read,
                             networkProbe: probe, networkPasteboard: testPasteboard, speedTester: speedTester,
                             speedHistory: SpeedTestHistory(file: speedHistoryFile))
         controller.optionsMenu = options
@@ -281,7 +281,7 @@ enum Surface {
         try await watch("Copy the pinned and live readings", 1.8) {
             try press("Copy comparison", in:page)
             let text = testPasteboard.string(forType:.string) ?? ""
-            try check(text.contains("CPU\t") && text.contains("Upload\t") && !text.contains("Mac Studio"), "Comparison table contains only readings")
+            try check(text.contains("CPU\t") && text.contains("Upload\t") && !text.contains("Demo Mac"), "Comparison table contains only readings")
         }
         try await watch("Inspect the same moment in Compute") {
             try nav(.compute)

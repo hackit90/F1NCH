@@ -112,6 +112,26 @@ extension Tour {
         try await expectNetwork(["Data received", "Data sent", "Multicast received", "Receive queue drops", "Send queue drops"])
         let drops = try element("Receive queue drops", in: page, as: NSTextField.self)
         try check(drops.stringValue == "3" && extraCounters.state == .on, "Expanded Wi-Fi queue counters")
+        try await watch("Measure traffic on the selected interface", 1.6) {
+            try press("Start meter", in: page)
+            try networkScroll(true)
+        }
+        try await expectNetwork(["Reset meter", "Meter received", "Meter sent"])
+        try await watch("Check the bytes sent and received since starting the meter", 2.0) {
+            try press("Refresh connection", in: page)
+        }
+        for label in ["Meter received", "Meter sent"] {
+            let reading = try element(label, in: page, as: NSTextField.self)
+            try check(reading.stringValue != "0 B" && reading.stringValue != "—", "Fresh traffic in \(label)")
+        }
+        try press("Reset meter", in: page)
+        try await expectNetwork(["Reset meter"])
+        for label in ["Meter received", "Meter sent"] {
+            let reading = try element(label, in: page, as: NSTextField.self)
+            try check(reading.stringValue == "0 B", "Reset clears \(label)")
+        }
+        try press("Clear meter", in: page)
+        try await expectNetwork(["Start meter"])
         try await watch("Wi-Fi signal, channel and link rate", 3.1) {
             try networkTab(2)
             try networkScroll(false)

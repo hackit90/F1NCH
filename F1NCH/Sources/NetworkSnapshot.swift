@@ -61,6 +61,63 @@ struct NetworkLinkCounters: Codable, Equatable {
     let collisions: UInt64?
 }
 
+// Each dashboard owns its meters. Never retain the snapshot (addresses, DNS,
+// Wi-Fi name) or include these measurements in connection exports.
+struct NetworkDataMeters {
+    enum State: Equatable {
+        case waiting
+        case measuring(since: Date, received: UInt64, sent: UInt64)
+        case interrupted
+    }
+
+    private struct Meter {
+        let type: NetworkLinkType
+        let requestedAt: Date
+        var first: (rx: UInt64, tx: UInt64)?
+        var state: State = .waiting
+
+        mutating func update(_ link: NetworkLinkSnapshot?, at time: Date) {
+            // An older read may have been in flight when the button was pressed.
+            guard state != .interrupted else { return }
+            if first == nil && time < requestedAt { return }
+            guard let link, link.type == type, link.isUp, let data = link.traffic else {
+                state = .interrupted
+                return
+            }
+            if let first, case let .measuring(since, received, sent) = state {
+                // Either counter can restart above the baseline but below our
+                // most recent reading. Guard before subtracting unsigned bytes.
+                guard data.rxBytes >= first.rx, data.txBytes >= first.tx,
+                      data.rxBytes - first.rx >= received, data.txBytes - first.tx >= sent else {
+                    state = .interrupted
+                    return
+                }
+                state = .measuring(since: since, received: data.rxBytes - first.rx, sent: data.txBytes - first.tx)
+            } else {
+                first = (data.rxBytes, data.txBytes)
+                state = .measuring(since: time, received: 0, sent: 0)
+            }
+        }
+    }
+
+    private var meters = [String: Meter]()
+    subscript(_ name: String) -> State? { meters[name]?.state }
+
+    mutating func start(_ link: NetworkLinkSnapshot, at time: Date) {
+        guard link.isUp, link.traffic != nil else { return }
+        meters[link.name] = Meter(type: link.type, requestedAt: time)
+    }
+
+    mutating func clear(_ name: String) { meters[name] = nil }
+
+    mutating func update(_ snapshot: NetworkSnapshot) {
+        for name in meters.keys {
+            let link = snapshot.links.first { $0.name == name }
+            meters[name]?.update(link, at: snapshot.sampledAt)
+        }
+    }
+}
+
 extension NetworkLinkCounters {
     init(row: ifmibdata, ethernet: Bool) {
         let data = row.ifmd_data
@@ -184,6 +241,7 @@ struct NetworkSnapshot: Codable, Equatable {
 
     // Read on the sampler's background queue. Only local OS state is queried.
     static func read() -> Self {
+        let sampledAt = Date()
         let keys = ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6", "State:/Network/Global/DNS", "State:/Network/Global/Proxies"]
         let patterns = ["State:/Network/Interface/[^/]+/Link", "State:/Network/Service/[^/]+/DNS"]
         let store = SCDynamicStoreCreate(nil, "F1NCH network" as CFString, nil, nil)
@@ -197,7 +255,7 @@ struct NetworkSnapshot: Codable, Equatable {
         }
         let links = readLinks(state: state ?? [:])
         let preferred = primary(state, family: "IPv4") ?? primary(state, family: "IPv6")
-        return assemble(state: state, links: links, wifi: WiFiSnapshot.current(on: links, primary: preferred))
+        return assemble(state: state, links: links, wifi: WiFiSnapshot.current(on: links, primary: preferred), sampledAt: sampledAt)
     }
 
     private static func primary(_ state: [String: [String: Any]]?, family: String) -> String? {
@@ -230,7 +288,8 @@ struct NetworkSnapshot: Codable, Equatable {
         return switches.compactMap { (settings[$0.0 as String] as? NSNumber)?.boolValue == true ? $0.1 : nil }
     }
 
-    static func assemble(state: [String: [String: Any]]?, links: [NetworkLinkSnapshot], wifi: WiFiSnapshot?) -> Self {
+    static func assemble(state: [String: [String: Any]]?, links: [NetworkLinkSnapshot], wifi: WiFiSnapshot?,
+                         sampledAt: Date = Date()) -> Self {
         let v4 = primary(state, family: "IPv4"), v6 = primary(state, family: "IPv6")
         let uplink = v4 ?? v6
         let addresses4 = links.first { $0.name == (v4 ?? uplink) }?.ipv4Addresses ?? []
@@ -264,7 +323,7 @@ struct NetworkSnapshot: Codable, Equatable {
             }
             return rank(a) == rank(b) ? a.name.localizedStandardCompare(b.name) == .orderedAscending : rank(a) < rank(b)
         }
-        return Self(sampledAt: Date(), primaryInterface: uplink, primaryIPv4Interface: v4, primaryIPv6Interface: v6,
+        return Self(sampledAt: sampledAt, primaryInterface: uplink, primaryIPv4Interface: v4, primaryIPv6Interface: v6,
                     connectionType: kind, ipv4Addresses: addresses4, ipv6Addresses: addresses6,
                     ipv4Gateway: usableGateway4(gateway4), ipv6Gateway: usableGateway6(gateway6, interface: v6),
                     dnsServers: dns, links: sorted, wifi: wifi, ipv4Configuration: configuration(state, family: "IPv4"),
