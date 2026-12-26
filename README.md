@@ -2,9 +2,9 @@
 
 **A native menu bar system monitor for macOS 13 and later.** F1NCH tracks CPU, GPU, memory, disk, network and hardware sensors. Click the menu bar readings for a live panel, or open the dashboard to inspect history and compare speed tests.
 
-[Get F1NCH 5.1](https://github.com/hackit90/F1NCH/releases/tag/v5.1) · [Build from source](#build) · [App guide](F1NCH/README.md) · [MIT License](LICENSE)
+[Get F1NCH 5.3](https://github.com/hackit90/F1NCH/releases/tag/v5.3) · [Build from source](#build) · [App guide](F1NCH/README.md) · [MIT License](LICENSE)
 
-**New in the 5.3 source build** · Search hardware readings by key or unit and compare their observed minimum and maximum. Network now shows address prefixes, queue drops, multicast traffic and Wi-Fi transmit power where available. Open [Incoming](F1NCH/README.md#incoming-connections) with **⇧⌘I** to monitor visible TCP listeners and likely inbound connections. Blocking new connections to a chosen app requires confirmation and administrator approval.
+**New in 5.3** · Search hardware readings by key or unit and compare their observed minimum and maximum. Network now shows address prefixes, queue drops, multicast traffic and Wi-Fi transmit power where available. Open [Incoming](F1NCH/README.md#incoming-connections) with **⇧⌘I** to monitor visible TCP listeners and likely inbound connections. Blocking new connections to a chosen app requires confirmation and administrator approval.
 
 **History and processes** · Pin a spike to compare the readings at that moment with the latest sample. Follow it from Overview into Compute, I/O, Network traffic or Sensors. **Copy** puts the readings, changes and UTC timestamps on the clipboard as a table.
 
@@ -18,7 +18,7 @@ All previews use generated readings. The [app guide](F1NCH/README.md) covers con
 
 ## Install
 
-Download the Universal DMG from the [5.1 release](https://github.com/hackit90/F1NCH/releases/tag/v5.1), open it and drag F1NCH into Applications. Quit an older copy before replacing it. The disk image includes Apple silicon and Intel builds.
+Download the Universal DMG from the [5.3 release](https://github.com/hackit90/F1NCH/releases/tag/v5.3), open it and drag F1NCH into Applications. Quit an older copy before replacing it. The disk image includes Apple silicon and Intel builds.
 
 The app is ad-hoc signed and has no Apple notarization. macOS may prevent a downloaded copy from opening. You can [build locally](#build) or review [Apple’s first-open guidance](https://support.apple.com/102445).
 
