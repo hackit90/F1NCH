@@ -60,6 +60,18 @@ extension Tour {
         }
         let nand = try sensorRows()
         try check(nand.count == 1 && nand[0].contains("NAND flash"), "Filter matches sensor key")
+        let favorites = try element("Show favorite sensors only", in: page, as: NSButton.self)
+        try await watch("Keep a temperature sensor in Favorites", 2.2) {
+            try element("Favorite NAND flash (TH0x)", in: page, as: NSButton.self).performClick(nil)
+            try filterSensors("")
+            favorites.performClick(nil)
+        }
+        let saved = try sensorRows()
+        try check(saved.count == 1 && saved[0].contains("NAND flash"), "Favorites narrows the full inventory")
+        try element("Favorite NAND flash (TH0x)", in: page, as: NSButton.self).performClick(nil)
+        let removed = try sensorRows()
+        try check(removed.isEmpty, "Removing the last favorite clears the filtered inventory")
+        favorites.performClick(nil)
         try await watch("Check for an unknown sensor", 1.8) { try filterSensors("no-such-sensor") }
         let empty = try sensorRows()
         try check(empty.isEmpty, "Sensor filter has an empty state")

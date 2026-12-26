@@ -4,7 +4,7 @@ extension Tour {
     /// macOS hosts native menu popups outside the app's window capture. Select
     /// the actual NSMenuItems and record the live status button as it changes.
     func recordMenu(_ menu: NSMenu) async throws {
-        let hidden: [TrayMetric] = [.gpu, .disk, .network]
+        let hidden = TrayMetric.allCases.filter { ![.cpu, .ram, .power].contains($0) }
         let button = try statusButton()
         guard let fullWidth = button.image?.size.width else {
             throw VisualFailure("The status button has no graphic")
@@ -30,6 +30,6 @@ extension Tour {
         }
 
         try await watch("Readout selection · keep CPU, memory and power", 2.8) { try chooseReadouts(hide: true) }
-        try await watch("Readout selection · restore all six metrics", 2.4) { try chooseReadouts(hide: false) }
+        try await watch("Readout selection · restore all readouts", 2.4) { try chooseReadouts(hide: false) }
     }
 }

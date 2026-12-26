@@ -13,49 +13,45 @@ private struct SensorRow: Equatable {
 
 private final class SensorNameCell: NSTableCellView {
     private let name = PanelInk.text(size:13,weight:.medium)
-    private let symbol = NSImageView()
-    private var tint = PanelInk.accent
+    let star = NSButton()
     private let source = PanelInk.text(size:10.5,tone:PanelInk.muted,mono:true)
     override var isFlipped: Bool { true }
     override init(frame: NSRect) {
         super.init(frame:frame)
-        symbol.symbolConfiguration = .init(pointSize: 14, weight: .medium)
-        symbol.setAccessibilityElement(false)
-        addSubview(name); addSubview(source); addSubview(symbol)
+        star.setButtonType(.toggle)
+        star.isBordered = false
+        star.imagePosition = .imageOnly
+        star.image = NSImage(systemSymbolName:"star",accessibilityDescription:nil)
+        star.alternateImage = NSImage(systemSymbolName:"star.fill",accessibilityDescription:nil)
+        addSubview(name); addSubview(source); addSubview(star)
     }
     required init?(coder:NSCoder) { fatalError() }
-    func update(_ row: SensorRow) {
-        let icon: String
-        switch row.group {
-        case "CPU": (icon, tint) = ("cpu", PanelInk.accent)
-        case "GPU": (icon, tint) = ("square.3.layers.3d", PanelInk.violet)
-        case "Memory": (icon, tint) = ("memorychip", PanelInk.warm)
-        case "Cooling": (icon, tint) = ("fan", PanelInk.accent)
-        case "Power": (icon, tint) = ("bolt.fill", PanelInk.warm)
-        case "Battery": (icon, tint) = ("battery.75", PanelInk.warm)
-        case "Storage": (icon, tint) = ("internaldrive", PanelInk.violet)
-        default: (icon, tint) = ("waveform.path.ecg", PanelInk.muted)
-        }
-        symbol.image = NSImage(systemSymbolName:icon, accessibilityDescription:nil)
-        symbol.contentTintColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : tint
+    func update(_ row: SensorRow, favorite: Bool) {
+        star.state = favorite ? .on : .off
+        star.setAccessibilityLabel("Favorite " + row.name + " (" + row.key + ")")
+        star.toolTip = (favorite ? "Remove from Favorites" : "Add to Favorites") + " (⌘D)"
+        updateTint()
         name.stringValue = row.name
         source.stringValue = row.detail
         toolTip = row.name + (row.detail.isEmpty ? "" : " · "+row.detail)
         setAccessibilityLabel(row.name); setAccessibilityValue(row.detail)
         needsLayout = true
     }
+    private func updateTint() {
+        star.contentTintColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor :
+            (star.state == .on ? PanelInk.warm : PanelInk.muted)
+    }
     override var backgroundStyle: NSView.BackgroundStyle {
         didSet {
-            symbol.contentTintColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : tint
+            updateTint()
             name.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : PanelInk.ink
             source.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : PanelInk.muted
         }
     }
     override func layout() {
         super.layout()
-        symbol.isHidden = bounds.width < 230
-        symbol.frame = .init(x:2,y:bounds.midY-9,width:18,height:18)
-        let x: CGFloat = symbol.isHidden ? 0 : 28
+        star.frame = .init(x:0,y:bounds.midY-12,width:24,height:24)
+        let x: CGFloat = 28
         let width = max(1,bounds.width-x)
         name.frame = .init(x:x,y:source.stringValue.isEmpty ? bounds.midY-9 : 3,width:width,height:18)
         source.frame = .init(x:x,y:21,width:width,height:15)
@@ -67,7 +63,10 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
     private let count = PanelInk.text(size:11,tone:PanelInk.muted)
     private let search = NSSearchField()
     private let groups = NSPopUpButton()
-    private let reset = NSButton(title: "Reset range", target: nil, action: nil)
+    private let favoritesOnly = NSButton(checkboxWithTitle:"Favorites",target:nil,action:nil)
+    private static let favoritesKey = "sensorFavorites"
+    private var favorites = Set(UserDefaults.standard.stringArray(forKey:favoritesKey) ?? [])
+    private let reset = NSButton(title: "Reset all ranges", target: nil, action: nil)
     private var ranges = [String: ClosedRange<Double>]()
     private var latest: SystemDetail?
     private var hardwareRows = [SensorRow]()
@@ -87,14 +86,18 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
         reset.target = self; reset.action = #selector(resetRanges)
         reset.bezelStyle = .rounded
         reset.toolTip = "Restart minimum and maximum values for all sensors. Only readings shown while Sensors is open count."
-        reset.setAccessibilityLabel("Reset sensor ranges")
+        reset.setAccessibilityLabel("Reset all sensor ranges")
         reset.setAccessibilityHelp(reset.toolTip)
         search.setAccessibilityLabel("Filter sensors")
         search.delegate = self
         groups.setAccessibilityLabel("Sensor group")
         groups.addItem(withTitle:"All groups")
         groups.target = self; groups.action = #selector(changeFilter)
+        favoritesOnly.target = self; favoritesOnly.action = #selector(changeFilter)
+        favoritesOnly.setAccessibilityLabel("Show favorite sensors only")
+        favoritesOnly.toolTip = "Show only starred readings in the current group and search"
         table.dataSource = self; table.delegate = self
+        table.setAccessibilityHelp("Select a sensor and press Command-D to add or remove it from Favorites.")
         for (key,title,width) in [("name","Sensor",205),("group","Group",82),("value","Current",94),
                                   ("minimum","Min",64),("maximum","Max",64)] {
             let column = NSTableColumn(identifier:.init(key))
@@ -108,7 +111,7 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
             table.addTableColumn(column)
         }
         table.attach(to: scroller)
-        for v in [heading,count,search,groups,reset,scroller,empty] as [NSView] { addSubview(v) }
+        for v in [heading,count,favoritesOnly,search,groups,reset,scroller,empty] as [NSView] { addSubview(v) }
         applyFilter()
     }
     required init?(coder:NSCoder) { fatalError() }
@@ -208,6 +211,30 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
         return a.name.localizedStandardCompare(b.name) == .orderedAscending
     }
     func controlTextDidChange(_ notification:Notification) { changeFilter() }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if !isHiddenOrHasHiddenAncestor, window?.firstResponder === table,
+           event.modifierFlags.intersection([.command,.shift,.option,.control]) == .command,
+           event.charactersIgnoringModifiers == "d", filtered.indices.contains(table.selectedRow) {
+            if !event.isARepeat { toggleFavorite(at:table.selectedRow) }
+            return true
+        }
+        return super.performKeyEquivalent(with:event)
+    }
+    @objc private func starClicked(_ sender: NSButton) {
+        toggleFavorite(at:table.row(for:sender))
+    }
+    private func toggleFavorite(at row: Int) {
+        guard filtered.indices.contains(row) else { return }
+        let key = filtered[row].key
+        if !favorites.insert(key).inserted { favorites.remove(key) }
+        // Persist only sensor keys. Display names, values and ranges stay in memory.
+        UserDefaults.standard.set(favorites.sorted(),forKey:Self.favoritesKey)
+        if favoritesOnly.state == .on {
+            applyFilter()
+        } else if let cell = table.view(atColumn:0,row:row,makeIfNecessary:false) as? SensorNameCell {
+            cell.update(filtered[row],favorite:favorites.contains(key))
+        }
+    }
     @objc private func changeFilter() {
         applyFilter()
         if !filtered.isEmpty { table.scrollRowToVisible(0) }
@@ -216,9 +243,11 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
         let selection = filtered.indices.contains(table.selectedRow) ? filtered[table.selectedRow].key : nil
         let term = search.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         let group = groups.indexOfSelectedItem > 0 ? groups.titleOfSelectedItem : nil
+        let starred = favoritesOnly.state == .on
         let exactKey = term.utf8.count == 4 && items.contains { $0.key == term }
         let unit = ["°C","W","A","V","RPM","%"].first { $0 == term.uppercased() }
         let next = items.filter { row in
+            guard !starred || favorites.contains(row.key) else { return false }
             guard group == nil || group == row.group else { return false }
             if exactKey { return row.key == term }
             if let unit { return row.unit == unit }
@@ -228,7 +257,15 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
         filtered = next
         let noun = items.count == 1 ? "reading" : "readings"
         count.stringValue = filtered.count == items.count ? "\(items.count) \(noun)" : "\(filtered.count) of \(items.count) \(noun)"
-        empty.stringValue = items.isEmpty ? (received ? "No sensor readings available" : "Waiting for sensor readings…") : "No matches. Try another group or search term."
+        if items.isEmpty {
+            empty.stringValue = received ? "No sensor readings available" : "Waiting for sensor readings…"
+        } else if starred && favorites.isEmpty {
+            empty.stringValue = "Turn off Favorites and click a star to add a sensor."
+        } else if starred && !items.contains(where: { favorites.contains($0.key) }) {
+            empty.stringValue = "No favorite sensors are available right now."
+        } else {
+            empty.stringValue = "No matches. Try another group or search term."
+        }
         empty.isHidden = !filtered.isEmpty
         guard needsReload else { return }
         table.reloadData()
@@ -237,15 +274,18 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
     }
     override func layout() {
         super.layout()
-        let width = bounds.width, stacked = width < 670
-        heading.frame = .init(x:14,y:11,width:stacked ? width-164 : 178,height:23)
+        let width = bounds.width, stacked = width < 690
+        heading.frame = .init(x:14,y:11,width:105,height:23)
+        favoritesOnly.frame = .init(x:125,y:11,width:99,height:23)
         count.alignment = stacked ? .right : .left
         count.frame = stacked ? .init(x:width-145,y:15,width:130,height:18) : .init(x:14,y:36,width:202,height:18)
         let y: CGFloat = stacked ? 40 : 17
         let x: CGFloat = stacked ? 14 : width-457
-        search.frame = .init(x:x,y:y,width:max(78,width-x-240),height:28)
-        groups.frame = .init(x:width-229,y:y,width:113,height:28)
-        reset.frame = .init(x:width-110,y:y,width:99,height:28)
+        let resetWidth = max(125,ceil(reset.intrinsicContentSize.width))
+        let groupX = width - resetWidth - 130
+        search.frame = .init(x:x,y:y,width:max(78,groupX-x-11),height:28)
+        groups.frame = .init(x:groupX,y:y,width:113,height:28)
+        reset.frame = .init(x:width-resetWidth-11,y:y,width:resetWidth,height:28)
         let top: CGFloat = stacked ? 82 : 65
         scroller.frame = .init(x:10,y:top,width:width-20,height:max(52,bounds.height-top-10))
         let columns = table.tableColumns
@@ -266,7 +306,8 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
         let item = filtered[row], id = column.identifier
         if id.rawValue == "name" {
             let cell = tableView.makeView(withIdentifier:id,owner:self) as? SensorNameCell ?? SensorNameCell(frame:.zero)
-            cell.identifier = id; cell.update(item)
+            cell.identifier = id; cell.update(item,favorite:favorites.contains(item.key))
+            cell.star.target = self; cell.star.action = #selector(starClicked(_:))
             return cell
         }
         let reading = id.rawValue != "group"

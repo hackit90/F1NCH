@@ -265,6 +265,7 @@ private final class DashboardScreen: PanelView {
         if !showingIncoming { incomingVisible(false) }
         if !traffic && !showingIncoming && networkDetail == nil {
             let detail = makeNetworkDetail()
+            detail.onRefresh = { [weak self] in self?.onRefreshNetwork?() }
             detail.onSpeedRunningChange = { [weak self] in self?.onSpeedRunningChange?() }
             detail.onResize = { [weak self] in self?.needsLayout = true }
             canvas.addSubview(detail)
@@ -663,6 +664,7 @@ final class DashboardController: NSWindowController {
     private var lastRouteRead: TimeInterval?
     private var closing = false
     private var networkRead: DispatchWorkItem?
+    private var refreshAfterRead = false
     private var networkGeneration = 0
     private var latest: SystemSample?
     private var history: [SystemSample] = []
@@ -694,7 +696,7 @@ final class DashboardController: NSWindowController {
             self.onSectionChange?(self.currentSection)
         }
         screen.onSpeedRunningChange = { [weak self] in self?.networkVisibilityChanged() }
-        screen.onRefreshNetwork = { [weak self] in self?.requestNetwork() }
+        screen.onRefreshNetwork = { [weak self] in self?.requestNetwork(manual: true) }
         screen.onNetworkPage = { [weak self] in
             guard let self else { return }
             self.networkVisibilityChanged()
@@ -756,11 +758,17 @@ final class DashboardController: NSWindowController {
         lastRouteRead = nil
         networkRead?.cancel()
         networkRead = nil
+        refreshAfterRead = false
         networkGeneration += 1
         screen.applyNetwork(nil)
     }
-    private func requestNetwork() {
-        guard monitoringNetwork, networkRead == nil else { return }
+    private func requestNetwork(manual: Bool = false) {
+        guard monitoringNetwork else { return }
+        guard networkRead == nil else {
+            // A meter baseline must come from a read started after the click.
+            if manual { refreshAfterRead = true }
+            return
+        }
         lastRouteRead = ProcessInfo.processInfo.systemUptime
         let generation = networkGeneration, reader = readNetwork
         let job = DispatchWorkItem { [weak self] in
@@ -768,6 +776,11 @@ final class DashboardController: NSWindowController {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.networkGeneration == generation, self.monitoringNetwork else { return }
                 self.networkRead = nil
+                if self.refreshAfterRead {
+                    self.refreshAfterRead = false
+                    self.requestNetwork()
+                    return
+                }
                 self.screen.applyNetwork(next)
             }
         }

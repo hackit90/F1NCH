@@ -52,6 +52,9 @@ func waitFor(_ message:String, _ condition:() -> Bool) {
 func descend(_ v:NSView) -> [NSView] { [v] + v.subviews.flatMap(descend) }
 let dashboard = DashboardController(machine:"Demo Mac",readNetwork:{ fatalError("No connection read on Incoming") },incomingServices:services)
 let window = dashboard.window!
+// Incoming intentionally clears the selected socket if an ordinary window
+// covers it. Keep the fixture visible until the explicit orderOut test below.
+window.level = .floating
 let screen = window.contentView!
 dashboard.showIncoming()
 dashboard.present()
@@ -131,18 +134,29 @@ func showFooter() {
 showFooter()
 snapshot("compact-footer",width:570,height:430)
 snapshot("medium",width:802,height:670)
-fire(button("Block App…"))
+// The same control changes its title after the worker verifies the new rule.
+// Keep its identity and wait for the UI transition instead of looking up a
+// transient title as soon as AppKit dismisses the sheet.
+let blockButton = button("Block App…")
+fire(blockButton)
 answer(.alertFirstButtonReturn)
 precondition(writes == 0)
-fire(button("Block App…"))
+fire(blockButton)
 answer(.alertSecondButtonReturn)
 answer(.alertFirstButtonReturn)
-precondition(writes == 1 && !button("Blocked").isEnabled)
+waitFor("The selected app must show its verified block and offer undo") {
+    table.selectedRow == 0 && blockButton.title == "Blocked" &&
+        !blockButton.isEnabled && !button("Undo Block…").isHidden && button("Undo Block…").isEnabled
+}
+precondition(writes == 1 && state.rules?[fixture.path] == .blocked)
 snapshot("undo",width:802,height:670)
 fire(button("Undo Block…"))
 answer(.alertSecondButtonReturn)
 answer(.alertFirstButtonReturn)
-precondition(writes == 2 && button("Undo Block…").isHidden)
+waitFor("Undo must restore the block action for the selected app") {
+    blockButton.title == "Block App…" && blockButton.isEnabled && button("Undo Block…").isHidden
+}
+precondition(writes == 2 && state.rules?[fixture.path] == nil)
 fire(button("Quit App…"))
 answer(.alertSecondButtonReturn)
 waitFor("Explicit quit request") { quits == 1 }

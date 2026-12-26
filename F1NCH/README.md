@@ -1,6 +1,8 @@
-# F1NCH 5.3 user guide
+# F1NCH 5.4 user guide
 
-[Download for Mac](https://github.com/hackit90/F1NCH/releases/tag/v5.3) · [Deutsch](../README.de.md) · [Command line](CLI.md) · [Release checks](Validation-5.3.md) · [Project home](../README.md)
+[Latest release](https://github.com/hackit90/F1NCH/releases/latest) · [Quick start](../README.md#quick-start) · [Command line](CLI.md) · [Release checks](Validation-5.4.md) · [Project home](../README.md)
+
+This guide covers the [5.4 source build](#build-and-run). The [5.3 download](https://github.com/hackit90/F1NCH/releases/tag/v5.3) predates menu bar temperatures, sensor favorites and interface meters.
 
 F1NCH runs on macOS 13 or later on Apple silicon and Intel. Open the dashboard to investigate a spike or click a reading in the menu bar for a quick check. Closing the dashboard leaves the menu bar monitor running. Choose **Quit F1NCH** to stop it.
 
@@ -8,7 +10,7 @@ F1NCH runs on macOS 13 or later on Apple silicon and Intel. Open the dashboard t
 
 ## Install from the disk image
 
-1. Download the [Universal DMG](https://github.com/hackit90/F1NCH/releases/download/v5.3/F1NCH-5.3-universal.dmg). You can [check its SHA-256](Validation-5.3.md#verify-the-download) before opening it.
+1. Download the Universal DMG and **SHA256SUMS.txt** under **Assets** on the [release page](https://github.com/hackit90/F1NCH/releases/latest). Follow the verification steps for your version before opening the image.
 2. Quit the running monitor. Drag **F1NCH** to **Applications** or your home Applications folder. For an upgrade, use the same folder as your current installation.
 3. Eject the image and open the installed app. If you used Fluxfinch or Studio Gauge, check your preferences and history before removing the old app. F1NCH keeps the same data locations.
 
@@ -25,7 +27,9 @@ The download uses an ad hoc signature and has no Apple notarization. If macOS bl
 | Right-click, Control-click or Option-click | Open settings for readouts, sampling, export and startup. |
 | **View → Show Menu Bar Panel** (⇧⌘M) | Open the panel from the dashboard. |
 
-Under **Menu Bar Readouts**, choose CPU, GPU, memory, disk, network and power. CPU, memory and power are visible by default. **Display Style** switches between graphs and values, graphs only, or values only. Hiding all six leaves a clickable finch.
+Right-click a reading and open **Menu Bar Readouts**. CPU usage, memory and system power appear by default. You can also show GPU usage, disk I/O, network traffic, CPU temperature and GPU temperature. Choose **Display Style** for graphs, values or both. If you hide every reading, click the finch icon to open the panel.
+
+**CPU Temperature** and **GPU Temperature** show the hottest supported processor zone for each chip in °C. Shift-click either readout to open Sensors. A dash means no current reading is available. Adding a readout uses the temperatures F1NCH already samples.
 
 The CPU chart separates user and system time. The memory ring shows the used share of physical RAM alongside the macOS pressure level. Network upload appears above the line and download below it on the same scale. Temperature, fan and battery readings depend on the Mac.
 
@@ -75,12 +79,14 @@ Click the CPU or resident memory column heading to put the highest values first.
 
 Open **Sensors** (⌘4) to request the full inventory. Leaving the page stops collecting the detailed inventory. Summary readings continue for the menu bar and history. The inventory reads the Mac’s system management controller (SMC), built-in thermal sensors and available battery measurements. It never writes fan speeds or sensor settings.
 
-![Example sensor inventory with channel identifiers, current values and observed ranges](Previews/Sensors.png)
+![Example sensor inventory with a starred processor sensor and fan, current readings and observed ranges](Previews/Sensors.png)
+
+Click the star beside a sensor, or select its row and press **⌘D**. Turn on **Favorites** to show only starred rows. Group and search filters still apply. Click the star again to remove a favorite. F1NCH saves only the sensor keys in local preferences. It remembers a favorite even when that sensor temporarily disappears.
 
 1. Choose a group or keep **All groups**. The search applies within the selected group.
 2. Press **⌘F** and type a name, a hardware key or a unit. A matching four-character key uses exact case. Unit searches accept `°C`, `W`, `A`, `V`, `RPM` and `%`. General text searches ignore case.
 3. Read **Min** and **Max** in the same unit as **Current**. These are observed values while the inventory was open. Fan limits printed below a sensor name describe its hardware range.
-4. Choose **Reset range** before starting a workload to compare it with the current readings. This resets all channels, including filtered ones. Closing the dashboard discards the observed ranges.
+4. Choose **Reset all ranges** before starting a workload to compare it with the current readings. This resets all channels, including filtered ones. Closing the dashboard discards the observed ranges.
 
 **Inferred unit** marks additional numeric SMC channels under **Other**. F1NCH estimates their units from key families and encodings and excludes them from CPU, GPU and system power summaries. The CPU and GPU temperatures use the hottest supported zone in each group. Power is the Mac’s internal estimate. Displays and other equipment require separate measurement at the outlet.
 
@@ -103,16 +109,24 @@ Open **Network** (⌘6). In a narrow window, **Connection**, **Diagnostics** and
 
 Select an interface under **Connection** for its addresses and prefix lengths, flags, MTU, reported link rate and packet errors. Choose **More counters** for byte totals, multicast packets, queue drops and Ethernet collisions when available.
 
-![Example Connection view with separate IPv4 and IPv6 routes and expanded counters](Previews/Connection.png)
+![Example Wi-Fi meter showing 47.1 MiB received and 2.3 MiB sent since the selected start time](Previews/Connection.png)
 
 Counters can include traffic from before F1NCH opened. Compare the same interface before and after a workload. A lower value can mean a reset, so start a new comparison. The Wi-Fi transmit rate is a negotiated link rate in Mbit/s. Traffic shows observed bytes per second. Speed Test measures application throughput in Mbps.
+
+### Measure data usage
+
+1. Open **Network → Connection**, select an active interface and click **Start meter**. Wait for the first fresh reading before starting the transfer you want to measure.
+2. Read **Meter received** and **Meter sent**. The totals include all traffic on that interface, including background traffic from other apps. Click the circular arrow next to **Updated** to update the totals between samples.
+3. **Reset meter** starts again from a fresh reading. **Clear meter** (× in compact windows) removes the selected measurement. You can measure another interface separately. Closing the dashboard clears all meters.
+
+The meter reads local byte counters without sending test traffic. When you return to this page, the next reading includes traffic since the meter started, even while the page was hidden. A brief interruption between readings can go undetected if counters have already caught up. If F1NCH observes the interface going down, disappearing or reporting a lower counter, it stops that measurement. Start a new one after reconnecting. Meter totals stay out of the saved history and connection JSON.
 
 ### Check the route
 
 - **Test gateway** sends four echo requests to the selected numeric gateway. It reports packet loss, mean round-trip time and the standard deviation of those times.
 - **Trace route** sends one probe per hop toward Cloudflare’s `1.1.1.1` over IPv4, up to twelve hops. A silent router may still forward traffic. Look for replies on later hops.
 
-Ping and traceroute use the utilities included with macOS. See [Apple network_cmds](https://github.com/apple-oss-distributions/network_cmds), the [Stats network reader](https://github.com/exelban/stats/blob/master/Modules/Net/readers.swift) and [WiFiman features](https://help.ui.com/hc/en-us/articles/205204150-Using-WiFiman).
+Ping and traceroute use the utilities included with macOS. See [Apple network_cmds](https://github.com/apple-oss-distributions/network_cmds) and the [Stats network reader](https://github.com/exelban/stats/blob/master/Modules/Net/readers.swift).
 
 ### Speed test
 
@@ -191,7 +205,7 @@ Older history loads on demand. Sleep or a stopped app can leave gaps. The **Stud
 
 | Symptom | What to check |
 | --- | --- |
-| No sensor values or a missing unit | Choose **All groups**, clear the search and wait for a sensor pass. Model and driver support vary. An inferred channel may lack a component name. |
+| No sensor values or a missing unit | Turn off **Favorites**, choose **All groups**, clear the search and wait for a sensor pass. Model and driver support vary. An inferred channel may lack a component name. |
 | Wi-Fi name unavailable | macOS filters the name. Other radio measurements may still work. F1NCH does not request location access or scan nearby networks. |
 | A CPU entry has no percentage | Wait for a second sample from the same process. |
 | Incoming is empty | Check **Monitor**, the selected tab, search and **Include localhost**. Keep the window visible. |
@@ -216,12 +230,12 @@ By default, the build uses an ad hoc signature and the hardened runtime. For a D
 
 ## Verification
 
-Run `./F1NCH/Tests/run.sh` from the repository root for all 13 suites. The [5.3 release checks](Validation-5.3.md) cover the tested configuration, isolated firewall tests, recorded UI tour and limits. Earlier evidence covers [5.2](Validation-5.2.md) and the [5.1 benchmark](Validation.md).
+Run `./F1NCH/Tests/run.sh` from the repository root for all 13 suites. See the [5.4 release checks](Validation-5.4.md) for test coverage and limitations. Previous reports cover [5.3](Validation-5.3.md), [5.2](Validation-5.2.md) and the [5.1 benchmark](Validation.md).
 
 ## References and notices
 
 F1NCH is released under the [MIT License](../LICENSE). Both the app and the disk image include `LICENSE.txt` and `ThirdPartyNotices.txt`.
 
-The dashboard and compact menu-bar readouts draw on iStat Menus and Stats. The menu-bar panel takes its layout cues from the MacStories review and Peyton’s demonstration. The process view uses the system process utility to read services with restricted process counters, an approach also used by macmon. Layout and tabular typography draw on Unslop UI Polish. [iStat Menus](https://bjango.com/mac/istatmenus/) · [MacStories review](https://www.macstories.net/news/istat-menus-6-released/) · [Peyton’s video review](https://www.youtube.com/watch?v=O14so1Hh1P0) · [Stats](https://github.com/exelban/stats) · [macmon](https://github.com/vladkens/macmon) · [Unslop UI Polish](https://github.com/SmolnikovResearch/unslop/blob/main/SKILL.md)
+[Stats](https://github.com/exelban/stats) informed the menu bar options and the [interface data meter](https://github.com/exelban/stats/blob/a7891516ee79202e9d9fe22abf45061e6212ebb8/Modules/Net/readers.swift). F1NCH uses its own AppKit controls and keeps meter totals in memory. Its process view uses the system process utility when macOS restricts process counters, an approach also used by [macmon](https://github.com/vladkens/macmon).
 
-Sensor key mappings reference Stats. The SMC read interface references swift-soc-metrics. The source package and app bundle include both upstream MIT notices in `Resources/ThirdPartyNotices.txt`. [Stats sensor catalog](https://github.com/exelban/stats/blob/78482c84ba461677305cd3a57142a0c12b4e461d/Modules/Sensors/values.swift) · [swift-soc-metrics](https://github.com/GoodOlClint/swift-soc-metrics/tree/7454da9c72d420e602e54fa07aa23885de574961)
+The sensor mappings reference the [Stats sensor catalog](https://github.com/exelban/stats/blob/78482c84ba461677305cd3a57142a0c12b4e461d/Modules/Sensors/values.swift). The SMC reader references [swift-soc-metrics](https://github.com/GoodOlClint/swift-soc-metrics/tree/7454da9c72d420e602e54fa07aa23885de574961). Both MIT notices are included in [ThirdPartyNotices.txt](Resources/ThirdPartyNotices.txt).

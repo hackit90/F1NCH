@@ -75,6 +75,7 @@ private final class NetworkInfoCard: PanelView {
     private var rules: [NSRect] = []
     private var buttons: [NSButton] = []
     private var splitIndex: Int?
+    private var pairFirstRows = false
     var accessory: NSView? {
         didSet {
             if oldValue !== accessory {
@@ -105,8 +106,9 @@ private final class NetworkInfoCard: PanelView {
     }
 
     func put(_ name: String, _ detail: String, _ symbol: String, _ values: [NetworkField],
-             splitAt: Int? = nil, busy: Bool = false) {
+             splitAt: Int? = nil, pairFirstRows: Bool = false, busy: Bool = false) {
         splitIndex = splitAt
+        self.pairFirstRows = pairFirstRows
         title.stringValue = name
         if note.stringValue != detail { note.stringValue = detail }
         setAccessibilityLabel(name)
@@ -156,7 +158,7 @@ private final class NetworkInfoCard: PanelView {
         if let accessory {
             let scale = accessory is RadioScale
             let h: CGFloat = scale ? 70 : 28
-            let w = scale ? inner : min(inner, 440)
+            let w = scale ? inner : min(inner, accessory is NSStackView ? 520 : 440)
             if place { accessory.frame = NSRect(x: inset, y: y, width: w, height: h) }
             y += h+10
         }
@@ -179,7 +181,13 @@ private final class NetworkInfoCard: PanelView {
         }
         if let splitIndex, width >= 730, rows.indices.contains(splitIndex) {
             let col = floor((inner-28)/2)
-            y = max(fieldsHeight(0..<splitIndex, x: inset, width: col),
+            // Keep the two meter values adjacent when the card collapses.
+            let first = pairFirstRows && splitIndex >= 2 ? 2 : 0
+            if first == 2 {
+                y = max(fieldsHeight(0..<1, x: inset, width: col),
+                        fieldsHeight(1..<2, x: inset+col+28, width: col))
+            }
+            y = max(fieldsHeight(first..<splitIndex, x: inset, width: col),
                     fieldsHeight(splitIndex..<rows.count, x: inset+col+28, width: col))
         } else {
             y = fieldsHeight(0..<rows.count, x: inset, width: inner)
@@ -216,6 +224,9 @@ final class NetworkDetailView: PanelView {
     private let interfacePicker = NSPopUpButton()
     private let interfaceControls = NSStackView()
     private let moreCounters = NSButton(checkboxWithTitle:"More counters", target:nil, action:nil)
+    private let meterButton = NSButton(title:"Start meter",target:nil,action:nil)
+    private let clearMeter = NSButton(title:"Clear meter",target:nil,action:nil)
+    private var meters = NetworkDataMeters()
     private let gatewayPicker = NSPopUpButton()
     private let ping = NSButton(title:"Test gateway",target:nil,action:nil)
     private let trace = NSButton(title:"Trace to 1.1.1.1",target:nil,action:nil)
@@ -233,9 +244,10 @@ final class NetworkDetailView: PanelView {
     private var showsAdditionalCounters = false
     private var gateway: String? { gatewayPicker.selectedItem?.representedObject as? String }
     var onResize: (() -> Void)?
+    var onRefresh: (() -> Void)?
     var onSpeedRunningChange: (() -> Void)?
     var speedIsRunning: Bool { speed.isRunning }
-    func stopActiveTests() { clearTests(); speed.leave() }
+    func stopActiveTests() { clearTests(); speed.leave(); meters = NetworkDataMeters() }
 
     init(probe: NetworkDiagnosing, speedTester: SpeedTesting = InternetSpeedTest(), pasteboard: NSPasteboard = .general, speedHistory: SpeedTestHistory = SpeedTestHistory()) {
         self.probe = probe
@@ -265,11 +277,28 @@ final class NetworkDetailView: PanelView {
         moreCounters.setAccessibilityLabel("Show additional interface counters")
         moreCounters.setContentHuggingPriority(.required, for:.horizontal)
         moreCounters.setContentCompressionResistancePriority(.required, for:.horizontal)
+        for button in [meterButton, clearMeter] {
+            button.bezelStyle = .rounded
+            button.target = self
+            button.setContentHuggingPriority(.required, for:.horizontal)
+            button.setContentCompressionResistancePriority(.required, for:.horizontal)
+        }
+        meterButton.action = #selector(startMeter)
+        clearMeter.action = #selector(stopMeter)
+        clearMeter.image = NSImage(systemSymbolName:"xmark.circle", accessibilityDescription:nil)
+        clearMeter.imagePosition = .imageOnly
+        clearMeter.setAccessibilityLabel("Clear meter")
+        clearMeter.toolTip = "Stop measuring this interface and clear its totals."
         interfaceControls.orientation = .horizontal
         interfaceControls.alignment = .centerY
-        interfaceControls.spacing = 12
+        interfaceControls.spacing = 8
         interfaceControls.addArrangedSubview(interfacePicker)
         interfaceControls.addArrangedSubview(moreCounters)
+        interfaceControls.addArrangedSubview(meterButton)
+        interfaceControls.addArrangedSubview(clearMeter)
+        for view in interfaceControls.arrangedSubviews {
+            interfaceControls.setVisibilityPriority(.mustHold, for:view)
+        }
         gatewayPicker.target = self; gatewayPicker.action = #selector(pickGateway)
         gatewayPicker.setAccessibilityLabel("Gateway address")
     }
@@ -290,7 +319,7 @@ final class NetworkDetailView: PanelView {
         if changed { clearTests() }
         speed.connection(next,changed:changed)
         snapshot = next
-        if next == nil { chosenInterface = nil }
+        if let next { meters.update(next) }
         render()
     }
     private func clearTests() {
@@ -319,6 +348,19 @@ final class NetworkDetailView: PanelView {
     @objc private func toggleCounters() {
         showsAdditionalCounters = moreCounters.state == .on
         render()
+    }
+    @objc private func startMeter() {
+        guard page == .connection, let link = snapshot?.links.first(where: { $0.name == chosenInterface }),
+              link.isUp, link.traffic != nil else { return }
+        meters.start(link, at: Date())
+        render()
+        onRefresh?()
+    }
+    @objc private func stopMeter() {
+        guard page == .connection, let chosenInterface else { return }
+        meters.clear(chosenInterface)
+        render()
+        window?.makeFirstResponder(meterButton)
     }
     @objc private func pickGateway() { clearTests(); render() }
     @objc private func cancelTest() {
@@ -425,8 +467,35 @@ final class NetworkDetailView: PanelView {
                        .init("Receive queue drops",count(traffic.rxQueueDrops)), .init("Send queue drops",count(traffic.txQueueDrops))]
             if let collisions = traffic.collisions { totals.append(.init("Ethernet collisions",count(collisions))) }
         }
-        selected.put("Interface details","Totals include traffic from before F1NCH opened.","cable.connector",
-                     properties + totals, splitAt: properties.count)
+        let meter = meters[link.name]
+        let available = link.isUp && link.traffic != nil
+        meterButton.isEnabled = available && meter != .waiting
+        clearMeter.isHidden = meter == nil
+        var note = available ? "Start a meter for this interface. System totals can include earlier traffic."
+                             : "The meter needs an active interface with byte counters."
+        var meterFields = [NetworkField]()
+        var action = "Start meter"
+        switch meter {
+        case .measuring(let since, let received, let sent):
+            let stamp = PanelValue.clock.string(from: since)
+            let day = Calendar.current.isDateInToday(since) ? "" : PanelValue.shortDate.string(from: since) + ", "
+            note = "Meter since \(day)\(stamp). Other counters show system totals."
+            action = "Reset meter"
+            meterFields = [.init("Meter received",PanelValue.bytes(received)), .init("Meter sent",PanelValue.bytes(sent))]
+        case .waiting:
+            note = "Reading the current byte counters…"
+            action = "Starting…"
+        case .interrupted:
+            note = "Meter stopped because the link or its counters changed."
+        case nil:
+            break
+        }
+        meterButton.title = action
+        meterButton.setAccessibilityLabel(action)
+        meterButton.toolTip = available ? "Count bytes on \(link.name) from the next reading until cleared or the dashboard closes." : note
+        selected.put("Interface details",note,"cable.connector",
+                     meterFields + properties + totals, splitAt: meterFields.count + properties.count,
+                     pairFirstRows: !meterFields.isEmpty)
     }
 
     private func showWiFi() {
@@ -536,7 +605,12 @@ final class NetworkDetailView: PanelView {
             y = card(primary,0,0,width)
             if !secondary.isHidden { y += gap; y += card(secondary,0,y,width) }
         }
-        if !selected.isHidden { y += gap; y += card(selected,0,y,width) }
+        if !selected.isHidden {
+            let position: NSControl.ImagePosition = width >= 540 ? .noImage : .imageOnly
+            if place && clearMeter.imagePosition != position { clearMeter.imagePosition = position }
+            y += gap
+            y += card(selected,0,y,width)
+        }
         return y
     }
     override func layout() { super.layout(); _ = height(at:bounds.width,place:true) }

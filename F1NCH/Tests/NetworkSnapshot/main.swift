@@ -138,6 +138,58 @@ let old = Data(#"{"name":"lo0","type":"other","isUp":true,"ipv4Addresses":[],"ip
 let legacy = try JSONDecoder().decode(NetworkLinkSnapshot.self, from: old)
 check(legacy.prefixLengths == nil && legacy.traffic == nil && legacy.flags == nil,
       "Earlier snapshots have unknown supplemental link information")
+
+// The dashboard meter counts only from an explicit, fresh sample.
+func meterLink(_ name: String, _ rx: UInt64, _ tx: UInt64, up: Bool = true,
+               type: NetworkLinkType = .ethernet) -> NetworkLinkSnapshot {
+    NetworkLinkSnapshot(name: name, type: type, isUp: up, ipv4Addresses: [], ipv6Addresses: [],
+                        rxPackets: nil, txPackets: nil, rxErrors: nil, txErrors: nil,
+                        traffic: .init(rxBytes: rx, txBytes: tx, rxMulticastPackets: 0, txMulticastPackets: 0,
+                                       rxQueueDrops: 0, txQueueDrops: 0, collisions: nil))
+}
+let start = Date(timeIntervalSince1970: 1_000)
+func meterSample(_ seconds: TimeInterval, _ links: NetworkLinkSnapshot...) -> NetworkSnapshot {
+    NetworkSnapshot.assemble(state: [:], links: links, wifi: nil, sampledAt: start.addingTimeInterval(seconds))
+}
+var meters = NetworkDataMeters()
+let large: UInt64 = 1 << 58
+let a = meterLink("en0", large, large)
+let b = meterLink("en1", 17, 29)
+meters.update(meterSample(-2, a, b))
+meters.start(tunnel, at: start)
+meters.start(meterLink("en0", 0, 0, up: false), at: start)
+check(meters["en0"] == nil && meters["en1"] == nil && meters["utun9"] == nil, "Only explicitly selected, usable links can start")
+meters.start(a, at: start)
+meters.update(meterSample(-1, meterLink("en0", 4, 5)))
+check(meters["en0"] == .waiting, "A stale read cannot start a new measurement")
+meters.update(meterSample(0, a, b))
+check(meters["en0"] == .measuring(since: start, received: 0, sent: 0), "First fresh reading starts at zero")
+meters.update(meterSample(-60, meterLink("en0", large + 1, large + 1)))
+check(meters["en0"] == .measuring(since: start, received: 1, sent: 1), "A clock correction cannot freeze an active byte counter")
+meters.start(b, at: start)
+meters.update(meterSample(1, b, meterLink("en0", large + 1, large + 2)))
+meters.update(meterSample(2, meterLink("en0", large + 3, large + 7), meterLink("en1", 18, 58)))
+check(meters["en0"] == .measuring(since: start, received: 3, sent: 7) &&
+      meters["en1"] == .measuring(since: start.addingTimeInterval(1), received: 1, sent: 29),
+      "Reordering and switching interfaces preserve independent 64-bit deltas")
+meters.start(a, at: start.addingTimeInterval(3))
+meters.update(meterSample(3, a, meterLink("en1", 18, 56)))
+check(meters["en0"] == .measuring(since: start.addingTimeInterval(3), received: 0, sent: 0) &&
+      meters["en1"] == .interrupted, "Explicit reset is local. A declining counter above its baseline invalidates the other meter")
+meters.update(meterSample(4, meterLink("en0", 0, large), b))
+check(meters["en0"] == .interrupted && meters["en1"] == .interrupted, "Rollback cannot underflow or silently resume")
+meters.clear("en1")
+check(meters["en1"] == nil && meters["en0"] == .interrupted, "Clear applies only to the selected meter")
+var missingCounters = a
+missingCounters.traffic = nil
+for sample in [meterSample(5), meterSample(5, missingCounters), meterSample(5, meterLink("en0", large, large, up: false)),
+               meterSample(5, meterLink("en0", large, large, type: .wifi))] {
+    meters.start(a, at: start)
+    meters.update(meterSample(4, a))
+    meters.update(sample)
+    check(meters["en0"] == .interrupted, "Missing, inactive or replaced interfaces require an explicit restart")
+}
+
 let live = NetworkSnapshot.read()
 if let name = live.primaryInterface {
     check(live.links.contains { $0.name == name }, "The live primary interface should exist")

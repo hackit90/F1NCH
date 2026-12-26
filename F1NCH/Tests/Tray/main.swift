@@ -90,6 +90,34 @@ for invalid in [0.0, -1.0, 2_000.0, .infinity, .nan] {
     check(TrayPoint(sample(0, watts: invalid)).value(.power) == nil, "An invalid sensor reading must stay unknown")
 }
 check(warmup.value(.power) == nil && warmup.readout(.power, compact: true) == "—", "Missing wattage is never zero")
+
+// Temperature readouts reuse the summaries even if the inventory was never opened.
+func temperatures(_ seconds: Double, cpu: Double?, gpu: Double?) -> TrayPoint {
+    var s = sample(seconds, user: 1, system: 1)
+    s.detail?.cpuTemperatureCelsius = cpu
+    s.detail?.gpuTemperatureCelsius = gpu
+    return TrayPoint(s.traySnapshot)
+}
+let thermal = temperatures(5, cpu: 47.3, gpu: 106.5)
+check(thermal.readout(.cpuTemp, compact: true) == "47.3" && thermal.readout(.gpuTemp, compact: true) == "106.5",
+      "Compact temperatures retain a decimal under their Celsius labels")
+check(thermal.readout(.cpuTemp, compact: false) == "47.3 °C" && thermal.readout(.gpuTemp, compact: false) == "106.5 °C",
+      "Tooltips and accessibility values always include the unit")
+for missing in [nil, 0, -1, 9.5, 150, Double.nan, .infinity] as [Double?] {
+    let partial = temperatures(0, cpu: missing, gpu: 55)
+    check(partial.value(.cpuTemp) == nil && partial.readout(.cpuTemp, compact: false) == "—"
+          && partial.value(.gpuTemp) == 55 && partial.value(.gpu) == 0, "Invalid CPU temperature must not mask a live GPU")
+    check(temperatures(0, cpu: 50, gpu: missing).readout(.gpuTemp, compact: true) == "—",
+          "Missing GPU temperature is distinct from zero utilization")
+}
+check(TrayMetric.selection(from: nil) == [.cpu, .ram, .power] && TrayMetric.selection(from: []).isEmpty,
+      "First launch and the finch-only preference remain distinct")
+let previousMetrics: [TrayMetric] = [.cpu, .gpu, .ram, .disk, .network, .power]
+check(TrayMetric.selection(from: previousMetrics.map(\.rawValue)) == Set(previousMetrics),
+      "An existing selection must not opt in to new readings")
+check(TrayMetric.selection(from: ["gpuTemp", "cpuTemp", "unknown", "gpuTemp"]) == [.cpuTemp, .gpuTemp],
+      "Saved temperature choices survive relaunch and ignore unknown keys")
+
 let wattPoints = [TrayPoint(sample(0, watts: 8)), highPower, warmup,
                   TrayPoint(sample(15, user: 2, system: 3, watts: 12)),
                   TrayPoint(sample(75, user: 2, system: 3, watts: 19))]
@@ -129,7 +157,8 @@ _ = NSApplication.shared
 let edgeReadouts: [TrayMetric: [String]] = [
     .cpu: ["—", "0%", "100%"], .gpu: ["—", "100%"], .ram: ["—", "99%", "100%"],
     .disk: ["0B", "1023K", "99.9T"], .network: ["—", "1023M", "9.9G"],
-    .power: ["—", "0.1 W", "1999 W"]
+    .power: ["—", "0.1 W", "1999 W"],
+    .cpuTemp: ["—", "10.0", "88.8", "150.0"], .gpuTemp: ["—", "42.5", "125.5"]
 ]
 for (metric, readings) in edgeReadouts {
     for mode in TrayStyle.allCases {
@@ -178,6 +207,29 @@ check(burstCPU != column(quiet, .cpu) && burstCPU.segments.first?.contains { $0.
 check(column(bursts, .power).powerScale == 150, "Power tooltip and plot must share their scale")
 check(column(wattPoints, .power).segments.count == 3, "Status graph preserves missing readings and sleep gaps")
 
+let thermalHistory = [temperatures(0, cpu: 75, gpu: 75), thermal, temperatures(10, cpu: nil, gpu: 110),
+                      temperatures(15, cpu: 120, gpu: 120)]
+for metric in [TrayMetric.cpuTemp, .gpuTemp] {
+    check(metric.shortName.contains("°C") && metric.title.contains("Temperature"),
+          "Graph-only labels and the menu distinguish temperature from utilization")
+    check(metric.graphMaximum(peak: nil) == 150 && metric.graphMaximum(peak: 122) == 150,
+          "Use the same fixed Celsius scale for both sensors, even above 100 °C")
+    let temperatureGraph = column(thermalHistory, metric)
+    check(temperatureGraph.segments.count == (metric == .cpuTemp ? 2 : 1),
+          "A missing temperature splits only the affected trace")
+    check(temperatureGraph.segments.first?.first?.y == 0.5 && temperatureGraph.segments.last?.last?.y == 0.8,
+          "A 120 °C point must remain below the top of the graph")
+}
+for mode in TrayStyle.allCases {
+    let columns = [TrayMetric.cpu, .cpuTemp, .gpu, .gpuTemp].map { column(thermalHistory, $0, style: mode) }
+    let graphic = TrayGraphic(columns: columns, style: mode)
+    for dark in [false, true] {
+        guard let image = graphic.raster(dark: dark, scale: 2) else { fatalError("Unable to draw thermal status") }
+        check(image.width == Int(columns.reduce(0) { $0 + $1.layout.width }) * 2 && image.height == 44,
+              "Adjacent utilization and temperature metrics fit every style and appearance")
+    }
+}
+
 // One menu image may be requested by light and dark displays in succession.
 // Both must read correctly without another sample or image replacement.
 let statusGraphic = TrayGraphic(columns: [column(quiet, .cpu)], style: .graphsAndValues)
@@ -222,7 +274,7 @@ check(lightweight.processes.isEmpty && lightweight.detail?.cores.isEmpty == true
       fullSample.processes.count == 1 && lightweight.networkInBytesPerSecond == second.networkInBytesPerSecond,
       "The tray must not retain dashboard-only details or mutate the source sample")
 
-check(TrayMetric.allCases.map(\.section) == [.compute, .compute, .compute, .io, .network, .sensors],
+check(TrayMetric.allCases.map(\.section) == [.compute, .compute, .compute, .io, .network, .sensors, .sensors, .sensors],
       "Each status readout must link to a dashboard page containing that metric")
 let panel = TrayPanel()
 panel.refresh([first], sample: origin, interval: 5)
@@ -411,6 +463,10 @@ check((chart.accessibilityValue() as? String)?.contains("Download current —, p
 // Effective laptop work area includes the Dock and menu bar. The native window
 // fits it, with a scrollable document retaining its legible chart dimensions.
 let laptopArea = NSRect(x:100,y:80,width:810,height:530)
+// A minimum-size window can already have a reachable title bar on this
+// simulated screen. Restore the desktop size to exercise the resize path.
+window.setFrame(NSRect(origin: laptopArea.origin, size: NSSize(width: 1140, height: 744)), display: false)
+check(window.frame.width > laptopArea.width, "The desktop fixture must require resizing")
 dashboard.fit(to:laptopArea)
 page.layoutSubtreeIfNeeded()
 check(laptopArea.contains(window.frame), "A restored desktop-sized frame must fit the effective laptop work area")
@@ -459,7 +515,7 @@ print("PASS F1NCH branding, Speed Test navigation, Sensors card visibility and l
 // Exercise the same Find action as Command-F and the production table, using
 // two synthetic keys that differ only in case and a rail with an inferred unit.
 let sensorSearch = visible("Filter sensors") as! NSSearchField
-let resetRanges = visible("Reset sensor ranges") as! NSButton
+let resetRanges = visible("Reset all sensor ranges") as! NSButton
 sensorGroup.selectItem(withTitle: "All groups")
 check(sensorGroup.sendAction(sensorGroup.action!, to: sensorGroup.target), "Clear the legacy group")
 func updateSensors(_ temperature: Double) {

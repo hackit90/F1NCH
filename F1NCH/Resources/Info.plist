@@ -7,8 +7,8 @@
     <key>CFBundleName</key><string>F1NCH</string>
     <key>CFBundleDisplayName</key><string>F1NCH</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>5.3</string>
-    <key>CFBundleVersion</key><string>13</string>
+    <key>CFBundleShortVersionString</key><string>5.4</string>
+    <key>CFBundleVersion</key><string>14</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleLocalizations</key><array><string>en</string></array>
     <key>CFBundleIconFile</key><string>F1NCH.icns</string>

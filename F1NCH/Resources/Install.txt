@@ -9,6 +9,8 @@ Installation
 3. Eject the disk image. Open F1NCH from Applications. A click on the menu bar readouts opens the compact panel.
 4. To start the monitor automatically, choose Monitor → Start at Login.
 
+Right-click a menu bar reading to add CPU or GPU temperature under Menu Bar Readouts. In Sensors, click the star beside a reading to keep it in Favorites. To measure the data sent and received by a network interface, open Network → Connection and choose Start meter.
+
 The app runs locally on Intel and Apple silicon Macs. Hardware determines which temperature, fan, GPU, battery and system power readings are available. A dash indicates an unavailable reading. On Macs with no battery the power section shows the connected source and supported system power reading.
 
 F1NCH is available under the MIT License. See LICENSE.txt and ThirdPartyNotices.txt on this disk image or inside F1NCH.app/Contents/Resources. Source code and build instructions are at https://github.com/hackit90/F1NCH.
@@ -20,4 +22,4 @@ Existing history and preferences are kept when the app is replaced. Use the half
 
 Codex network diagnostics
 
-Open the Codex Skills folder on this disk image and copy studio-gauge-network into ~/.codex/skills to use it with Codex. Update older copies of this helper so they can find F1NCH. The installed app also includes the skill in Contents/Resources/Skills. Ask it to inspect the current connection, check the gateway, or explain the route to Cloudflare. The network snapshot reads local state. The gateway and route checks send probes when you request them. Network → Speed Test measures internet download, upload and latency on demand using Cloudflare’s measurement endpoints. Live curves show the data as it arrives. Each run can transfer up to 250 MB of payload. Use History to revisit completed tests.
+Open the Codex Skills folder on this disk image and copy studio-gauge-network into ~/.codex/skills to use it with Codex. Update older copies of this helper so they can find F1NCH. The installed app also includes the skill in Contents/Resources/Skills. Ask it to inspect the current connection, check the gateway, or explain the route to Cloudflare. The network snapshot reads local state. The gateway and route checks send probes when you request them. Network → Speed Test measures internet download, upload and latency on demand using Cloudflare’s measurement endpoints. Live curves show the data as it arrives. Each run can transfer up to 242.1 MB of payload before protocol overhead. Use History to revisit completed tests.

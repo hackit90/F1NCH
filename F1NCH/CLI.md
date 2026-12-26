@@ -1,4 +1,4 @@
-# F1NCH 5.3 command line
+# F1NCH 5.4 command line
 
 [User guide](README.md) · [Data and privacy](README.md#sampling-and-storage) · [Build from source](../README.md#build)
 
@@ -19,7 +19,7 @@ Use one report option per invocation. These commands do not start a speed test o
 | Option | Output | Before sharing |
 | --- | --- | --- |
 | `--sensors-json` | One snapshot with `sampledAt`, `readings`, `fans` and available power, temperature, thermal and battery summaries. | Omits volume names, process details and network addresses. Channel identifiers and readings can still reveal hardware characteristics. |
-| `--network-json` | Route, DNS, interface status, counters, available Wi-Fi readings and global proxy modes. | May include a Wi-Fi name, IP addresses, gateways and DNS servers. Contains no Incoming socket list. |
+| `--network-json` | Route, DNS, interface status, counters, available Wi-Fi readings and global proxy modes. | May include a Wi-Fi name, IP addresses, gateways and DNS servers. Excludes the data meter and Incoming socket list. |
 | `--speed-history` | Up to 150 saved results, newest first. A missing archive returns `[]`. | Can include timestamps, provider, endpoint and interface information. |
 | `--sample` | Two observations ten seconds apart produce one system report. | Can include process names, PIDs, volume and interface names, and hardware data. |
 | `--login-status` | Current macOS login-item state, such as `enabled`, `off` or `requires approval`. | The command leaves the registration unchanged. |
