@@ -6,6 +6,9 @@ private struct SensorRow: Equatable {
     let name: String
     let detail: String
     let value: String
+    var unit = ""
+    var minimum = "—"
+    var maximum = "—"
 }
 
 private final class SensorNameCell: NSTableCellView {
@@ -64,6 +67,10 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
     private let count = PanelInk.text(size:11,tone:PanelInk.muted)
     private let search = NSSearchField()
     private let groups = NSPopUpButton()
+    private let reset = NSButton(title: "Reset range", target: nil, action: nil)
+    private var ranges = [String: ClosedRange<Double>]()
+    private var latest: SystemDetail?
+    private var hardwareRows = [SensorRow]()
     private let scroller = NSScrollView()
     private let table = TelemetryTable(label: "Sensor inventory", height: 40)
     private let empty = PanelInk.text(size:12,tone:PanelInk.muted)
@@ -74,44 +81,92 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
     init() {
         super.init(PanelInk.paper,border:true,corners:14)
         empty.alignment = .center
-        search.placeholderString = "Name, group or sensor ID"
+        search.placeholderString = "Name, key or unit"
+        search.toolTip = "Search by name, group, sensor key or unit. Use the exact case to select one key."
+        search.setAccessibilityHelp(search.toolTip)
+        reset.target = self; reset.action = #selector(resetRanges)
+        reset.bezelStyle = .rounded
+        reset.toolTip = "Restart minimum and maximum values for all sensors. Only readings shown while Sensors is open count."
+        reset.setAccessibilityLabel("Reset sensor ranges")
+        reset.setAccessibilityHelp(reset.toolTip)
         search.setAccessibilityLabel("Filter sensors")
         search.delegate = self
         groups.setAccessibilityLabel("Sensor group")
         groups.addItem(withTitle:"All groups")
         groups.target = self; groups.action = #selector(changeFilter)
         table.dataSource = self; table.delegate = self
-        for (key,title,width) in [("name","Sensor",205),("group","Group",82),("value","Current value",112)] {
+        for (key,title,width) in [("name","Sensor",205),("group","Group",82),("value","Current",94),
+                                  ("minimum","Min",64),("maximum","Max",64)] {
             let column = NSTableColumn(identifier:.init(key))
             column.title = title; column.width = CGFloat(width)
             column.minWidth = key == "name" ? 90 : CGFloat(width)
             column.resizingMask = key == "name" ? .autoresizingMask : []
-            column.headerCell.alignment = key == "value" ? .right : .left
+            column.headerCell.alignment = key == "name" || key == "group" ? .left : .right
+            if key == "minimum" || key == "maximum" {
+                column.headerToolTip = "Observed \(key) while Sensors is open, in the same unit as Current"
+            }
             table.addTableColumn(column)
         }
         table.attach(to: scroller)
-        for v in [heading,count,search,groups,scroller,empty] as [NSView] { addSubview(v) }
+        for v in [heading,count,search,groups,reset,scroller,empty] as [NSView] { addSubview(v) }
         applyFilter()
     }
     required init?(coder:NSCoder) { fatalError() }
+    func focusSearch() {
+        window?.makeFirstResponder(search)
+        search.currentEditor()?.selectAll(nil)
+    }
+
+    @objc private func resetRanges() {
+        let snapshot = latest
+        ranges.removeAll()
+        latest = nil
+        update(snapshot)
+    }
+
+    private func measurement(_ key: String, _ group: String, _ name: String, _ detail: String,
+                             _ value: Double, _ unit: String) -> SensorRow {
+        let identity = key + "|" + unit
+        let old = ranges[identity] ?? value...value
+        let bounds = min(old.lowerBound, value)...max(old.upperBound, value)
+        ranges[identity] = bounds
+        let digits = unit == "RPM" ? 0 : (unit == "V" || unit == "A" ? 2 : 1)
+        let suffix = unit == "%" ? unit : " " + unit
+        let current = PanelValue.n(value, digits)
+        return SensorRow(key: key, group: group, name: name, detail: detail, value: current + suffix, unit: unit,
+                         minimum: bounds.lowerBound == value ? current : PanelValue.n(bounds.lowerBound, digits),
+                         maximum: bounds.upperBound == value ? current : PanelValue.n(bounds.upperBound, digits))
+    }
+
     func update(_ detail: SystemDetail?) {
         received = detail != nil
-        var rows = (detail?.hardwareSensors ?? []).filter { $0.value.isFinite }.map { sensor in
-            SensorRow(key:"hardware."+sensor.id,group:sensor.group,name:sensor.name,detail:sensor.id,
-                      value:PanelValue.units(sensor.value," "+sensor.unit,sensor.unit == "V" || sensor.unit == "A" ? 2 : 1))
+        // The inventory refreshes more slowly than system power. Reuse its
+        // formatted rows between passes, including when the filter changes.
+        if detail?.hardwareSensors != latest?.hardwareSensors {
+            hardwareRows = (detail?.hardwareSensors ?? []).compactMap { sensor in
+                guard sensor.value.isFinite else { return nil }
+                let source = sensor.inferredUnit == true ? sensor.id + " · Inferred unit" : sensor.id
+                return measurement(sensor.id, sensor.group, sensor.name, source, sensor.value, sensor.unit)
+            }.sorted(by: Self.ordered)
         }
-        if rows.isEmpty, let detail {
+        latest = detail
+        var rows = [SensorRow]()
+        if let detail {
             for (key,group,name,value,unit) in [
                 ("cpu","CPU","CPU temperature",detail.cpuTemperatureCelsius,"°C"),
                 ("gpu","GPU","GPU temperature",detail.gpuTemperatureCelsius,"°C"),
-                ("watts","Power","System power",detail.systemPowerWatts,"W")
+                ("PSTR","Power","System power",detail.systemPowerWatts,"W")
             ] {
-                if let value, value.isFinite {
-                    rows.append(SensorRow(key:key,group:group,name:name,detail:"System reading",value:PanelValue.units(value," "+unit,1)))
+                let available = hardwareRows.contains { row in
+                    key == "PSTR" ? row.key == key : row.group == group && row.unit == unit
+                }
+                if !available, let value, value.isFinite {
+                    rows.append(measurement(key, group, name, key == "PSTR" ? key : "System reading", value, unit))
                 }
             }
         }
         for fan in detail?.fans ?? [] where fan.rpm.isFinite {
+            let key = "F\(fan.index)Ac"
             let limits: String
             if let low = fan.minimumRPM, let high = fan.maximumRPM {
                 limits = PanelValue.units(low, "") + "–" + PanelValue.units(high, " RPM")
@@ -119,27 +174,38 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
                 limits = fan.minimumRPM.map { "Min " + PanelValue.units($0, " RPM") }
                     ?? fan.maximumRPM.map { "Max " + PanelValue.units($0, " RPM") } ?? ""
             }
-            rows.append(SensorRow(key:"fan.\(fan.index)",group:"Cooling",name:"Fan \(fan.index+1)",detail:limits,value:PanelValue.units(fan.rpm," RPM")))
+            rows.append(measurement(key,"Cooling","Fan \(fan.index+1)",limits.isEmpty ? key : key+" · "+limits,fan.rpm,"RPM"))
+        }
+        if let charge = detail?.displayedBatteryPercent {
+            rows.append(measurement("capacity", "Battery", "Battery charge", "System reading", charge, "%"))
         }
         for (key,group,name,value) in [
             ("source","Power","Power source",detail?.displayedPowerSource),
-            ("capacity","Battery","Battery charge",detail?.displayedBatteryPercent.map { PanelValue.percent($0) }),
             ("charge","Battery","Charge state",detail?.displayedChargeState)
         ] {
             if let value { rows.append(SensorRow(key:key,group:group,name:name,detail:"System reading",value:value)) }
         }
-        items = rows.sorted { a,b in
-            if a.group != b.group { return a.group < b.group }
-            let compare = a.name.localizedStandardCompare(b.name)
-            return compare == .orderedSame ? a.key < b.key : compare == .orderedAscending
+        reset.isEnabled = !ranges.isEmpty && (!hardwareRows.isEmpty || rows.contains { !$0.unit.isEmpty })
+        items = hardwareRows
+        for row in rows {
+            let index = items.firstIndex { Self.ordered(row, $0) } ?? items.endIndex
+            items.insert(row, at: index)
         }
-        let choices = ["All groups"] + Set(rows.map(\.group)).sorted()
+        let choices = ["All groups"] + Set(items.map(\.group)).sorted()
         if choices != groups.itemTitles {
             let selection = groups.titleOfSelectedItem
             groups.removeAllItems(); groups.addItems(withTitles:choices)
             if let selection, choices.contains(selection) { groups.selectItem(withTitle:selection) }
         }
         applyFilter()
+    }
+    private static func ordered(_ a: SensorRow, _ b: SensorRow) -> Bool {
+        if a.group != b.group {
+            if a.group == "Other" || b.group == "Other" { return b.group == "Other" }
+            return a.group < b.group
+        }
+        if a.name == b.name { return a.key < b.key }
+        return a.name.localizedStandardCompare(b.name) == .orderedAscending
     }
     func controlTextDidChange(_ notification:Notification) { changeFilter() }
     @objc private func changeFilter() {
@@ -150,9 +216,13 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
         let selection = filtered.indices.contains(table.selectedRow) ? filtered[table.selectedRow].key : nil
         let term = search.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         let group = groups.indexOfSelectedItem > 0 ? groups.titleOfSelectedItem : nil
+        let exactKey = term.utf8.count == 4 && items.contains { $0.key == term }
+        let unit = ["°C","W","A","V","RPM","%"].first { $0 == term.uppercased() }
         let next = items.filter { row in
-            (group == nil || group == row.group) &&
-                (term.isEmpty || [row.name,row.group,row.detail,row.value].contains(where:{ $0.localizedCaseInsensitiveContains(term) }))
+            guard group == nil || group == row.group else { return false }
+            if exactKey { return row.key == term }
+            if let unit { return row.unit == unit }
+            return term.isEmpty || [row.name,row.group,row.detail,row.value].contains { $0.localizedCaseInsensitiveContains(term) }
         }
         let needsReload = next != filtered
         filtered = next
@@ -167,16 +237,24 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
     }
     override func layout() {
         super.layout()
-        let width = bounds.width, stacked = width < 615
+        let width = bounds.width, stacked = width < 670
         heading.frame = .init(x:14,y:11,width:stacked ? width-164 : 178,height:23)
         count.alignment = stacked ? .right : .left
         count.frame = stacked ? .init(x:width-145,y:15,width:130,height:18) : .init(x:14,y:36,width:202,height:18)
         let y: CGFloat = stacked ? 40 : 17
-        let x: CGFloat = stacked ? 14 : width-368
-        search.frame = .init(x:x,y:y,width:max(78,width-x-158),height:28)
-        groups.frame = .init(x:width-146,y:y,width:132,height:28)
+        let x: CGFloat = stacked ? 14 : width-457
+        search.frame = .init(x:x,y:y,width:max(78,width-x-240),height:28)
+        groups.frame = .init(x:width-229,y:y,width:113,height:28)
+        reset.frame = .init(x:width-110,y:y,width:99,height:28)
         let top: CGFloat = stacked ? 82 : 65
         scroller.frame = .init(x:10,y:top,width:width-20,height:max(52,bounds.height-top-10))
+        let columns = table.tableColumns
+        let compact = width < 600
+        if columns[1].isHidden != compact { columns[1].isHidden = compact }
+        let visible = columns.filter { !$0.isHidden }
+        let fixed = visible.dropFirst().reduce(CGFloat(0)) { $0 + $1.width }
+        let nameWidth = max(columns[0].minWidth, scroller.contentSize.width - fixed - CGFloat(visible.count)*table.intercellSpacing.width)
+        if columns[0].width != nameWidth { columns[0].width = nameWidth }
         empty.frame = .init(x:16,y:scroller.frame.midY,width:width-32,height:20)
     }
     func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
@@ -191,10 +269,19 @@ final class SensorInventory: PanelView, NSTableViewDataSource, NSTableViewDelega
             cell.identifier = id; cell.update(item)
             return cell
         }
-        let reading = id.rawValue == "value"
-        let label = table.textCell(id, numeric:reading, weight:reading ? .semibold : .regular)
-        label.stringValue = reading ? item.value : item.group
-        label.toolTip = label.stringValue
+        let reading = id.rawValue != "group"
+        let label = table.textCell(id, numeric:reading, weight:id.rawValue == "value" ? .semibold : .regular)
+        switch id.rawValue {
+        case "minimum": label.stringValue = item.minimum
+        case "maximum": label.stringValue = item.maximum
+        case "value": label.stringValue = item.value
+        default: label.stringValue = item.group
+        }
+        let isRange = id.rawValue == "minimum" || id.rawValue == "maximum"
+        let spoken = label.stringValue + (isRange && !item.unit.isEmpty ? " " + item.unit : "")
+        label.setAccessibilityLabel(column.title)
+        label.setAccessibilityValue(spoken)
+        label.toolTip = spoken
         return label
     }
 }

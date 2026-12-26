@@ -5,7 +5,8 @@ extension Tour {
         try select(index, "Network views")
         window.contentView?.layoutSubtreeIfNeeded()
         let picker = try element("Network views", in: page, as: NSSegmentedControl.self)
-        try check(picker.selectedSegment == index && picker.segmentCount == 5, "Selected network view \(index)")
+        try check(picker.selectedSegment == index && picker.segmentCount == 6 && picker.label(forSegment: 5) == "Incoming",
+                  "Selected network view \(index) with all six views available")
     }
 
     func pick(_ label: String, represented: String) throws {
@@ -77,31 +78,45 @@ extension Tour {
             try networkTab(1)
             try networkControlsFit()
         }
-        try await expectNetwork(["192.0.2.45", "192.0.2.1", "192.0.2.53"])
+        try await expectNetwork(["192.0.2.45/24", "192.0.2.1", "192.0.2.53", "DHCP", "Router advertisement", "None enabled"])
         try await watch("Copy the connection details as JSON", 2.0) {
             try press("Copy connection JSON", in: page)
             let raw = testPasteboard.string(forType: .string)?.data(using: .utf8)
             guard let raw, let snapshot = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
                 throw VisualFailure("Copy connection JSON did not produce a JSON object")
             }
-            try check(snapshot["connectionType"] as? String == "wifi" && snapshot["ipv4Gateway"] as? String == "192.0.2.1",
+            let links = snapshot["links"] as? [[String: Any]]
+            let interface = links?.first { $0["name"] as? String == "en0" }
+            let counters = interface?["traffic"] as? [String: Any]
+            try check(snapshot["connectionType"] as? String == "wifi" && snapshot["ipv4Gateway"] as? String == "192.0.2.1" &&
+                      snapshot["ipv4Configuration"] as? String == "DHCP" && counters?["rxQueueDrops"] as? Int == 3,
                       "Copied JSON matches the displayed fixture")
         }
         try await watch("Inspect per-interface packet counters") {
             try networkScroll(true)
             try pick("Inspect network interface", represented: "lo0")
         }
-        try await expectNetwork(["127.0.0.1"])
+        try await expectNetwork(["127.0.0.1/8", "::1/128", "Loopback"])
+        let extraCounters = try element("Show additional interface counters", in: page, as: NSButton.self)
+        try check(!extraCounters.isEnabled && extraCounters.state == .off, "Additional counters unavailable on the fixture loopback")
         try await watch("Inspect Wi-Fi receive errors") {
             try pick("Inspect network interface", represented: "en0")
         }
         let errorCount = try element("Receive errors", in: page, as: NSTextField.self)
         try check(errorCount.stringValue == "7", "Receive-error total belongs to the selected interface")
+        try await watch("Expand byte, multicast and queue counters") {
+            try check(extraCounters.isEnabled && extraCounters.state == .off, "Wi-Fi exposes additional counters on request")
+            extraCounters.performClick(nil)
+            try networkScroll(true)
+        }
+        try await expectNetwork(["Data received", "Data sent", "Multicast received", "Receive queue drops", "Send queue drops"])
+        let drops = try element("Receive queue drops", in: page, as: NSTextField.self)
+        try check(drops.stringValue == "3" && extraCounters.state == .on, "Expanded Wi-Fi queue counters")
         try await watch("Wi-Fi signal, channel and link rate", 3.1) {
             try networkTab(2)
             try networkScroll(false)
         }
-        try await expectNetwork(["F1NCH Lab", "58", "91", "33", "44", "802.11ax", "80 MHz"])
+        try await expectNetwork(["F1NCH Lab", "58", "91", "33", "44", "802.11ax", "80 MHz", "32 mW"])
         try await watch("Read radio measurements when the Wi-Fi name is unavailable") { try changeLink(.hiddenSSID) }
         try await expectNetwork(["Network name unavailable", "802.11ax", "33"])
         try await watch("Refresh the Wi-Fi network name", 1.7) { try changeLink(.wifi) }
@@ -113,7 +128,9 @@ extension Tour {
             try networkTab(1)
             try changeLink(.ethernet)
         }
-        try await expectNetwork(["198.51.100.45", "198.51.100.1", "Ethernet"])
+        try await expectNetwork(["198.51.100.45/24", "198.51.100.1", "Manual", "Ethernet collisions"])
+        let ethernetDrops = try element("Receive queue drops", in: page, as: NSTextField.self)
+        try check(ethernetDrops.stringValue == "0", "Ethernet replaces Wi-Fi queue counters")
         try await watch("Open Wi-Fi on an Ethernet-only connection") { try networkTab(2) }
         try check(!allVisibleText().contains("F1NCH Lab"), "Wireless identity removed after switching to Ethernet")
         try await watch("Offline · no default route", 3.0) {

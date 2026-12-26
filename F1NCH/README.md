@@ -1,4 +1,4 @@
-# F1NCH 5.2
+# F1NCH 5.3
 
 F1NCH is a native macOS system monitor for Intel and Apple silicon Macs running macOS Ventura 13 or later. Open it to see the dashboard. Closing the dashboard leaves the menu bar monitor running.
 
@@ -19,11 +19,11 @@ Select a section to open its dashboard page. **View → Show Menu Bar Panel** (�
 | Overview | CPU and GPU, a used-versus-remaining RAM donut, current download and upload, disk and network history, memory pressure, thermal state and uptime. |
 | Compute | User and system CPU time, GPU activity, per-core utilization, memory usage, wired and compressed memory, and swap. E and P distinguish efficiency and performance cores when macOS identifies the topology. |
 | I/O | Startup-volume capacity, free space, combined disk activity, and receive and send rates for individual physical interfaces. |
-| Network | Traffic history and interface rates, address and packet details, the connected Wi-Fi radio, gateway and route checks, and a manual internet speed test. Select the Network card on Overview to open this page. |
+| Network | Traffic history and interface rates, address and packet details, the connected Wi-Fi radio, gateway and route checks, a manual internet speed test and optional incoming TCP monitoring. Select the Network card on Overview to open this page. |
 | Sensors | CPU and GPU temperature, internal system power, fan tachometers, the power source and a searchable inventory of hardware readings. A MacBook can show its battery percentage and charging state. |
 | Processes | Search the readable process list by executable name or PID. Rank by CPU or resident memory. For an individual process, 100% CPU means one fully used core. |
 
-Use **⌘1** through **⌘5** for Overview, Compute, I/O, Sensors and Processes. **⌘6** opens Network. **⌘F** opens the process search. Click a CPU, GPU or RAM card on Overview to open Compute. The miniature charts on the cards use the most recent three minutes. Hover over a history chart to inspect a time, or click and drag to pin a sample. The arrow keys step through readings. Home and End jump to the first and last samples. Escape clears the pin. Select **10m**, **1h** or **24h** to change the history range. The first reading establishes the baseline for CPU and transfer rates. Opening Processes immediately lists names, PIDs and memory. The next scheduled sample also shows CPU usage.
+Use **⌘1** through **⌘5** for Overview, Compute, I/O, Sensors and Processes. **⌘6** opens Network. **⇧⌘I** opens Incoming. **⌘F** searches the current list in Sensors or Incoming and opens process search from other views. Click a CPU, GPU or RAM card on Overview to open Compute. The miniature charts on the cards use the most recent three minutes. Hover over a history chart to inspect a time, or click and drag to pin a sample. The arrow keys step through readings. Home and End jump to the first and last samples. Escape clears the pin. Select **10m**, **1h** or **24h** to change the history range. The first reading establishes the baseline for CPU and transfer rates. Opening Processes immediately lists names, PIDs and memory. The next scheduled sample also shows CPU usage.
 
 ### Investigate a spike
 
@@ -39,7 +39,7 @@ On smaller windows the controls use icons and the comparison switches to one met
 
 ### Follow a process
 
-Press **⌘F** and search by name, or enter `#423` to find only PID 423. A number without the # also matches names containing those digits. The totals cover all matching rows. A count such as **(2/3)** means two of three processes reported that metric. A new process needs a second reading for CPU usage. 100% CPU is one fully used core. Adding resident memory can count shared pages more than once.
+Open Processes with **⌘5**. Press **⌘F** and search by name, or enter `#423` to find only PID 423. A number without the # also matches names containing those digits. The totals cover all matching rows. A count such as **(2/3)** means two of three processes reported that metric. A new process needs a second reading for CPU usage. 100% CPU is one fully used core. Adding resident memory can count shared pages more than once.
 
 Select a row to keep its current readings visible below the list. When the ranking changes, **Show row** scrolls to the selected process. F1NCH checks the PID, name and process start time on each update. The selection clears if the process exits or leaves the search results.
 
@@ -47,7 +47,7 @@ Select a row to keep its current readings visible below the list. When the ranki
 
 ## Network diagnostics
 
-Open **Network** with ⌘6. Alongside traffic history, the page shows the connections macOS selected for IPv4 and IPv6, configured DNS servers and packet counters. Select an interface to inspect its addresses, MTU, reported link rate and receive/transmit errors. The Wi-Fi view shows the associated radio’s channel, width, PHY mode, signal, noise and transmit rate when the driver supplies them. Available SSID information depends on macOS privacy settings. **Copy connection JSON** copies a snapshot, including available network names and addresses. The live connection snapshot stays out of the SQLite history and CSV.
+Open **Network** with ⌘6. Alongside traffic history, the page shows the connections macOS selected for IPv4 and IPv6, configured DNS servers and packet counters. The route includes IPv4 and IPv6 configuration methods and enabled global web proxy modes when available. Proxy hosts and scripts are omitted. Select an interface to inspect address prefixes, flags, MTU, reported link rate and packet errors. Turn on **More counters** for cumulative bytes, multicast packets, queue drops and Ethernet collisions. These totals can include traffic from before you launched F1NCH. The Wi-Fi view shows the associated radio’s channel, width, PHY mode, signal, noise, transmit rate and transmit power when the driver supplies them. Available SSID information depends on macOS privacy settings. **Copy connection JSON** copies a snapshot, including available network names and addresses. The live connection snapshot stays out of the SQLite history and CSV.
 
 Under **Diagnostics**, the gateway check sends four echo requests and reports loss, mean round-trip time and RTT standard deviation. **Trace route** sends a single probe per hop on the IPv4 path to Cloudflare’s 1.1.1.1, up to twelve hops. Either check runs on demand. A silent intermediate router may still forward traffic.
 
@@ -61,13 +61,31 @@ This measures application throughput along the path to Cloudflare’s edge, with
 
 Agents can read JSON with `--network-json`, `--check-gateway`, `--trace-route`, `--speed-test` and `--speed-history` on the F1NCH executable. The optional `studio-gauge-network` Codex skill is in `Contents/Resources/Skills` inside the app and in the source tree under `Skills`. Copy its folder to `~/.codex/skills` to activate it for future chats. If you already use the Fluxfinch helper, update it from this release so it finds the renamed executable. The helper also accepts `F1NCH_APP` for a custom install path and falls back to older bundles.
 
+## Incoming connections
+
+Open **Network → Incoming** (⇧⌘I). **Monitor** starts off. While this view is visible, turning it on checks local TCP socket metadata every two seconds. Monitoring pauses and clears the list when the view is hidden. It starts with a fresh baseline on return. Closing the dashboard turns monitoring off. F1NCH stores no socket history and includes no socket details in exports.
+
+- **Listening** shows ports awaiting connections. A local listener can still be unreachable from another computer. **Include localhost** adds traffic within this Mac.
+- **Likely inbound** matches an established connection to a listener in the same process with a compatible local address and port. Direction is inferred. macOS may hide processes, and very short connections or sessions handed to another process may be missed.
+- **New** marks sockets first seen after the initial check. Search by process, PID, address or port. Select a row to inspect its endpoints and first observation time.
+
+### Block an app
+
+Select an eligible row and choose **Block App…** or use **Block an App…** with no selection. Check the exact app path and confirm. macOS asks for administrator authorization. F1NCH supports the main executable of a third-party app installed in Applications or your home Applications folder. System services, helpers, shared command-line tools and F1NCH itself are excluded.
+
+The [macOS application firewall](https://support.apple.com/guide/mac-help/mh11783/mac) controls new incoming connections to the entire app across ports and users. It cannot target one peer or an individual TCP session here. If the firewall is off, Block All is on or rules cannot be read reliably, F1NCH disables edits. **Firewall Settings…** opens System Settings. F1NCH never changes global firewall settings.
+
+A verified rule means macOS reported the requested configuration. Existing connections may continue. **Quit App…** separately asks a supported desktop app to quit. Save your work first. This can close all its windows and connections. The app may decline.
+
+A block stays in effect when monitoring stops. **Undo Block…** restores the previous Allow rule or removes the rule F1NCH added. Choose the app if several rules are available. Once you close the dashboard, use System Settings → Network → Firewall → Options to review or remove a rule. If the app reports that verification failed, check the rule there before retrying.
+
 ## Sampling and storage
 
 Choose **Options → Sample Interval**. The default is **10 seconds**. Choose **5 seconds** for shorter events or **30 seconds · Low power** for fewer updates. The latter applies to the dashboard and menu bar and can miss short spikes. The dashboard, menu-bar readouts and popover share the same collector. Opening a view or changing the chart range reads the available samples. Process enumeration runs only when the Processes page is visible. The app releases its dashboard on close and builds it again on demand.
 
 System power is read from the Mac’s internal sensor on each sample. Fan RPM, temperatures, battery, thermal state and mounted local volumes refresh on the first sample at least 30 seconds after the preceding sensor pass. Network mounts, hidden system volumes and duplicate boot-volume entries are excluded. The temperature readings are the hottest reported supported zone in each CPU or GPU group. The wattage is the Mac’s internal estimate of electrical power at the sample time. Measuring the entire setup at the outlet, including external displays and power supply losses, requires a plug-in meter. A dash indicates an unavailable measurement or an initial baseline. Available sensors differ by chip, model and macOS release.
 
-The Sensors inventory lists the available SMC and built-in HID readings with their hardware identifiers, groups, units and fan limits. Use the search box or group selector to find an individual channel. Supported Macs can report processor zones, storage and power-management temperatures, voltage, current and DC input power. Some models expose only a subset. Opening Sensors requests the full inventory immediately. Leaving it releases the inventory. The menu bar and history continue collecting the summary readings.
+The Sensors inventory lists the available SMC and built-in HID readings with their hardware identifiers, groups, units and fan limits. Search by name, group, case-sensitive hardware key or unit such as **W**, **°C**, **RPM**, **V** or **A**. **Min** and **Max** show the range of observed values in the same unit as Current. **Reset range** starts a fresh range for all channels. F1NCH can also show fan targets and internal battery voltage, current and temperature when reported. Additional readable numeric SMC channels appear under Other with **Inferred unit**. Their units are estimates based on the key family and encoding. They never feed CPU, GPU or system power summaries. Sensor access is read-only. Supported Macs can report processor zones, storage and power-management temperatures, voltage, current and DC input power. Some models expose only a subset. Opening Sensors requests the full inventory immediately. Leaving it releases the inventory. The menu bar and history continue collecting the summary readings.
 
 Recent samples retain roughly ten minutes of detail in memory. SQLite retains up to 24 hours of per-minute aggregates in `~/Library/Application Support/Studio Gauge/history.sqlite3`. Each completed minute is saved on the next tick. A normal quit also saves the partial minute. The app loads older chart data on demand and drops it when the chart closes. Sleep and stopped sessions create gaps. The stable bundle identifier, preferences domain and storage paths preserve Fluxfinch and Studio Gauge histories. Newly introduced metrics begin at the first supporting observation.
 
@@ -109,14 +127,15 @@ A login launch starts in the menu bar. For a manual menu-bar-only launch, quit t
 
 See the [5.1 validation report](Validation.md) and [measurement instructions](Tests/Performance/README.md) for the performance comparison.
 
-The binary can print a ten-second diagnostic sample, including the CPU and memory leaders, or report the macOS login-item status.
+Use `--sensors-json` for a one-time inventory of available hardware readings, fan speeds, temperatures and power. It omits process names, volume names and network addresses. The broader `--sample` report includes CPU and memory leaders.
 
 ```sh
+"$HOME/Applications/F1NCH.app/Contents/MacOS/F1NCH" --sensors-json
 "$HOME/Applications/F1NCH.app/Contents/MacOS/F1NCH" --sample
 "$HOME/Applications/F1NCH.app/Contents/MacOS/F1NCH" --login-status
 ```
 
-The regression runner builds ten suites in a temporary directory. It needs a logged-in Mac, Python 3 and the same Swift toolchain as the application. The network suites read local configuration and use loopback for probes and HTTP transfers. The cadence test waits for real samples. To run all suites or just the interaction tests, use the following commands from this directory.
+The regression runner builds thirteen suites in a temporary directory. It needs a logged-in Mac, Python 3 and the same Swift toolchain as the application. The network suites read local configuration and use loopback for probes and HTTP transfers. Incoming uses isolated IPv4 and IPv6 sockets. Firewall and Protection simulate authorization, rule changes and quitting. They never change the system firewall or quit a running app. The cadence test waits for real samples. To run all suites or just the interaction tests, use the following commands from this directory.
 
 ```sh
 Tests/run.sh

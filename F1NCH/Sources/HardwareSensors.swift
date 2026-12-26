@@ -8,21 +8,24 @@ struct HardwareSensorReading: Codable, Equatable, Identifiable {
     let group: String
     let value: Double
     let unit: String
+    var inferredUnit: Bool? = nil
 }
 
 // Key locations and units from the Stats sensor catalog at the revision in
-// ThirdPartyNotices.txt. Probe only known keys and honor chip-family mappings.
+// ThirdPartyNotices.txt. Only named channels feed the dashboard summaries.
 struct SMCSensor {
     let key: String
     let name: String
     let group: String
     let unit: String
+    let inferredUnit: Bool
 
-    init(_ key: String, _ name: String, _ group: String, _ unit: String = "°C") {
+    init(_ key: String, _ name: String, _ group: String, _ unit: String = "°C", inferredUnit: Bool = false) {
         self.key = key
         self.name = name
         self.group = group
         self.unit = unit
+        self.inferredUnit = inferredUnit
     }
 
     func reading(_ value: Double) -> HardwareSensorReading? {
@@ -34,9 +37,42 @@ struct SMCSensor {
             guard validPower else { return nil }
         case "V": guard (0..<100).contains(value) else { return nil }
         case "A": guard abs(value) < 200 else { return nil }
+        case "RPM": guard (0...15_000).contains(value) else { return nil }
         default: return nil
         }
-        return HardwareSensorReading(id: key, name: name, group: group, value: value, unit: unit)
+        return HardwareSensorReading(id: key, name: name, group: group, value: value, unit: unit,
+                                     inferredUnit: inferredUnit ? true : nil)
+    }
+
+    // Only consider indexed, alphanumeric measurement families. An unfamiliar
+    // rail cannot be attributed to a particular component from its prefix.
+    static func candidate(_ key: String) -> Self? {
+        let bytes = key.utf8
+        guard bytes.count == 4, bytes.allSatisfy({
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+        }), bytes.contains(where: { (48...57).contains($0) }) else { return nil }
+        switch key.first {
+        case "T": return Self(key, "Temperature", "Other", "°C", inferredUnit: true)
+        case "P": return Self(key, "Power", "Other", "W", inferredUnit: true)
+        case "V": return Self(key, "Voltage", "Other", "V", inferredUnit: true)
+        case "I": return Self(key, "Current", "Other", "A", inferredUnit: true)
+        default: return nil
+        }
+    }
+
+    func acceptsDiscovery(type: String, size: UInt32, flags: UInt8) -> Bool {
+        // Readable only. Reject writable and constant entries, as well
+        // as counters, strings, bitfields and unfamiliar fixed-point encodings.
+        guard flags & 0xc8 == 0x80 else { return false }
+        if size == 4 && type == "flt " { return true }
+        guard size == 2 else { return false }
+        switch unit {
+        case "°C": return type == "sp78"
+        case "W": return ["sp96","sp87","fp88","fpa6"].contains(type)
+        case "V": return ["fp2e","fp4c","fp5b","fp6a","fp88"].contains(type)
+        case "A": return ["sp5a","sp69","sp78","fp5b","fp6a"].contains(type)
+        default: return false
+        }
     }
 
     static func processorCatalog(brand: String?) -> (cpu: [Self], gpu: [Self]) {
@@ -188,6 +224,9 @@ final class ThermalHIDReader {
 
     static func label(_ product: String) -> (name: String, group: String)? {
         let patterns = [("PMU tdie", "", "PMU die ", "Power"), ("PMU tdev", "", "PMU device ", "Power"),
+                        ("pACC MTR Temp Sensor", "", "Performance zone ", "CPU"),
+                        ("eACC MTR Temp Sensor", "", "Efficiency zone ", "CPU"),
+                        ("GPU MTR Temp Sensor", "", "GPU zone ", "GPU"),
                         ("NAND CH", " temp", "NAND channel ", "Storage"),
                         ("ANE MTR Temp Sensor", "", "Neural Engine zone ", "System"),
                         ("ISP MTR Temp Sensor", "", "Image processor zone ", "System"),

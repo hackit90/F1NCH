@@ -50,6 +50,11 @@ private final class DashboardScreen: PanelView {
     let cards = (0..<3).map { _ in GaugeCard() }
     let memoryCard = MemoryCard()
     let networkCard = NetworkCard()
+    private let incomingServices: IncomingServices
+    private var incomingPanel: IncomingPanel?
+    var showingIncoming: Bool { section == .network && networkPage == .incoming }
+    func incomingVisible(_ visible: Bool) { incomingPanel?.setVisible(visible && showingIncoming) }
+    func focusIncoming() { incomingPanel?.focusSearch() }
     private var networkDetail: NetworkDetailView?
     private let makeNetworkDetail: () -> NetworkDetailView
     private let networkTabs = PanelSelector(NetworkPage.allCases.map(\.title), label:"Network views")
@@ -62,7 +67,7 @@ private final class DashboardScreen: PanelView {
     var detailedNetwork: Bool { section == .network && networkPage != .traffic }
     var onSpeedRunningChange: (() -> Void)?
     var speedIsRunning: Bool { networkDetail?.speedIsRunning == true }
-    func stopActiveTests() { networkDetail?.stopActiveTests() }
+    func stopActiveTests() { networkDetail?.stopActiveTests(); incomingPanel?.stop() }
     var onRefreshNetwork: (() -> Void)?
     var onNetworkPage: (() -> Void)?
     let strip = ReadingsStrip()
@@ -85,7 +90,9 @@ private final class DashboardScreen: PanelView {
     private var active: [ScopeKind] = []
     var onRange: (() -> Void)?
 
-    init(machine: String, networkProbe: NetworkDiagnosing, networkPasteboard: NSPasteboard, speedTester: SpeedTesting, speedHistory: SpeedTestHistory) {
+    init(machine: String, networkProbe: NetworkDiagnosing, networkPasteboard: NSPasteboard, speedTester: SpeedTesting, speedHistory: SpeedTestHistory,
+         incomingServices: IncomingServices) {
+        self.incomingServices = incomingServices
         self.machine = machine
         self.networkPasteboard = networkPasteboard
         makeNetworkDetail = {
@@ -246,24 +253,31 @@ private final class DashboardScreen: PanelView {
     private func styleNetworkPage() {
         let traffic = !detailedNetwork
         networkTabs.isHidden = section != .network
-        networkRefresh.isHidden = traffic || networkPage == .speedTest
+        networkRefresh.isHidden = traffic || networkPage == .speedTest || showingIncoming
         networkTime.isHidden = networkRefresh.isHidden
         networkCopy.isHidden = networkRefresh.isHidden
-        if !traffic && networkDetail == nil {
+        if showingIncoming && incomingPanel == nil {
+            let panel = IncomingPanel(services:incomingServices)
+            canvas.addSubview(panel)
+            incomingPanel = panel
+        }
+        incomingPanel?.isHidden = !showingIncoming
+        if !showingIncoming { incomingVisible(false) }
+        if !traffic && !showingIncoming && networkDetail == nil {
             let detail = makeNetworkDetail()
             detail.onSpeedRunningChange = { [weak self] in self?.onSpeedRunningChange?() }
             detail.onResize = { [weak self] in self?.needsLayout = true }
             canvas.addSubview(detail)
             networkDetail = detail
         }
-        networkDetail?.isHidden = traffic
+        networkDetail?.isHidden = traffic || showingIncoming
         if section == .network {
             range.isHidden = !traffic
             strip.isHidden = !traffic; links.isHidden = !traffic
             for c in cards { c.isHidden = !traffic }
             plots[.network]?.isHidden = !traffic
         }
-        networkDetail?.show(section == .network ? networkPage : .traffic)
+        networkDetail?.show(section == .network && !showingIncoming ? networkPage : .traffic)
     }
     func applyNetwork(_ snapshot: NetworkSnapshot?) {
         networkSnapshot = snapshot
@@ -297,6 +311,10 @@ private final class DashboardScreen: PanelView {
         clearPeaks(keepingPin:true)
         UserDefaults.standard.set(range.selectedSegment, forKey: "chartRange")
         onRange?()
+    }
+    func selectIncoming() {
+        networkTabs.selectedSegment = NetworkPage.incoming.rawValue
+        changeNetworkPage()
     }
     func selectSpeedTest() {
         networkTabs.selectedSegment = NetworkPage.speedTest.rawValue
@@ -401,7 +419,16 @@ private final class DashboardScreen: PanelView {
         range.frame = NSRect(x:rangeLeft, y:31, width:rangeWidth, height:31)
 
         let headerHeight: CGFloat = section == .network ? 126 : 86
-        let tabWidth = min(482,width - (networkRefresh.isHidden ? 0 : 42))
+        let tabWidth = min(580,width - (networkRefresh.isHidden ? 0 : 42))
+        let compactNames = ["Traffic","Link","Wi-Fi","Tests","Speed","Incoming"]
+        for page in NetworkPage.allCases {
+            let index = page.rawValue
+            let name = tabWidth < 530 ? compactNames[index] : page.title
+            if networkTabs.label(forSegment:index) != name {
+                networkTabs.setLabel(name,forSegment:index)
+                networkTabs.setToolTip(page.title,forSegment:index)
+            }
+        }
         networkTabs.frame = NSRect(x:left-2,y:79,width:tabWidth,height:32)
         networkRefresh.frame = NSRect(x:left+width-34,y:79,width:34,height:31)
         networkCopy.frame = NSRect(x:left+width-185,y:31,width:185,height:31)
@@ -421,6 +448,13 @@ private final class DashboardScreen: PanelView {
         let x = margin
         let w = max(1,scroll.contentSize.width - 2*margin)
         let gap: CGFloat = 12
+        if showingIncoming, let incomingPanel {
+            comparison?.isHidden = true
+            let height = max(scroll.contentSize.height-margin, incomingPanel.minimumHeight(at:w))
+            incomingPanel.frame = NSRect(x:x,y:0,width:w,height:height)
+            canvas.setFrameSize(NSSize(width:scroll.contentSize.width,height:height+margin))
+            return
+        }
         if detailedNetwork, let networkDetail {
             comparison?.isHidden = true
             let height = networkDetail.height(at:w)
@@ -643,9 +677,10 @@ final class DashboardController: NSWindowController {
 
     init(machine: String, readNetwork: @escaping () -> NetworkSnapshot = NetworkSnapshot.read,
          networkProbe: NetworkDiagnosing = NetworkProbe(), networkPasteboard: NSPasteboard = .general,
-         speedTester: SpeedTesting = InternetSpeedTest(), speedHistory: SpeedTestHistory = SpeedTestHistory()) {
+         speedTester: SpeedTesting = InternetSpeedTest(), speedHistory: SpeedTestHistory = SpeedTestHistory(),
+         incomingServices: IncomingServices = IncomingServices()) {
         self.readNetwork = readNetwork
-        screen = DashboardScreen(machine:machine,networkProbe:networkProbe,networkPasteboard:networkPasteboard,speedTester:speedTester,speedHistory:speedHistory)
+        screen = DashboardScreen(machine:machine,networkProbe:networkProbe,networkPasteboard:networkPasteboard,speedTester:speedTester,speedHistory:speedHistory,incomingServices:incomingServices)
         let w = NSWindow(contentRect:.init(x:0,y:0,width:1140,height:744),styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
         w.title = "F1NCH"; w.titleVisibility = .hidden; w.titlebarAppearsTransparent = true
         w.backgroundColor = PanelInk.page
@@ -688,6 +723,8 @@ final class DashboardController: NSWindowController {
     @objc private func networkVisibilityChanged() {
         guard !closing, screen.detailedNetwork, let w = window else { stopNetwork(); return }
         let visible = w.isVisible && !w.isMiniaturized && !NSApp.isHidden && w.occlusionState.contains(.visible)
+        screen.incomingVisible(visible)
+        if screen.showingIncoming && !screen.speedIsRunning { stopNetwork(); return }
         // A manual transfer keeps its route check alive until completion or cancellation.
         guard visible || screen.speedIsRunning else { stopNetwork(); return }
         if !monitoringNetwork {
@@ -766,6 +803,7 @@ final class DashboardController: NSWindowController {
         closing = false
         let opening = window?.isVisible != true
         showWindow(nil); NSApp.activate(ignoringOtherApps:true); window?.makeKeyAndOrderFront(nil)
+        networkVisibilityChanged()
         // No arbitrary chart is selected until the user clicks or tabs into one.
         if opening { window?.makeFirstResponder(nil) }
     }
@@ -778,6 +816,10 @@ final class DashboardController: NSWindowController {
         if let latest { screen.update(latest,interval:interval); updateHistory() }
         screen.focusPinnedChart()
         onSectionChange?(section)
+    }
+    func showIncoming() {
+        showSection(.network)
+        screen.selectIncoming()
     }
     func showSpeedTest() {
         showSection(.network)
@@ -800,6 +842,11 @@ final class DashboardController: NSWindowController {
         screen.cooling.update(sample.detail)
     }
     func stopActiveTests() { screen.stopActiveTests() }
+    func findInView() {
+        if currentSection == .sensors { screen.cooling.focusSearch() }
+        else if screen.showingIncoming { screen.focusIncoming() }
+        else { findProcess() }
+    }
     func findProcess() {
         showSection(.processes)
         screen.process.focusSearch()

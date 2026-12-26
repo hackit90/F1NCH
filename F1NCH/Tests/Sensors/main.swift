@@ -1,4 +1,5 @@
 import Foundation
+import IOKit.ps
 
 func check(_ value: @autoclosure () -> Bool, _ message: String) {
     if !value() { fatalError(message) }
@@ -27,12 +28,47 @@ let decoded = [UInt8(0xc0), 0x00].withUnsafeBytes { ReadOnlySensors.decode(type:
 let unsigned = [UInt8(0xc0), 0x00].withUnsafeBytes { ReadOnlySensors.decode(type: "fp88", bytes: $0) }
 let bad = [UInt8(0xc0), 0x00].withUnsafeBytes { ReadOnlySensors.decode(type: "sp99", bytes: $0) }
 check(decoded == -16 && unsigned == 192 && bad == nil, "Signed and unsigned sensor fixed point is decoded correctly")
+for (key, unit) in [("TX0Y", "°C"), ("VX0Y", "V"), ("PX0Y", "W"), ("IX0Y", "A")] {
+    let candidate = SMCSensor.candidate(key)!
+    check(candidate.unit == unit && candidate.reading(32)?.inferredUnit == true && candidate.group == "Other",
+          "Unmapped measurements must disclose the inferred unit without guessing a component")
+    check(candidate.acceptsDiscovery(type: "flt ", size: 4, flags: 0x90) &&
+          !candidate.acceptsDiscovery(type: "flt ", size: 4, flags: 0xd0) &&
+          !candidate.acceptsDiscovery(type: "flt ", size: 4, flags: 0x88) &&
+          !candidate.acceptsDiscovery(type: "flt ", size: 4, flags: 0) &&
+          !candidate.acceptsDiscovery(type: "flt ", size: 2, flags: 0x80) &&
+          !candidate.acceptsDiscovery(type: "ui32", size: 4, flags: 0x80),
+          "Only read-only sensor formats and matching payload widths may enter discovery")
+}
+for invalid in ["", "T1", "T***", "T1234", "TÉ1", "PSTR", "F0Tg", "D0VR", "T0\0A"] {
+    check(SMCSensor.candidate(invalid) == nil, "Reject malformed keys and unrelated families")
+}
+check(SMCSensor.candidate("TX0Y")!.acceptsDiscovery(type: "sp78", size: 2, flags: 0x80) &&
+      !SMCSensor.candidate("TX0Y")!.acceptsDiscovery(type: "fp88", size: 2, flags: 0x80),
+      "Fixed-point discovery checks the unit as well as the numeric encoding")
+let target = SMCSensor("F0Tg", "Fan 1 target", "Cooling", "RPM")
+check(target.reading(0)?.value == 0 && target.reading(15_001) == nil && target.reading(-1) == nil,
+      "Target speed and actual fan speed use the same valid RPM range")
+let battery: [String: Any] = [kIOPSTypeKey: kIOPSInternalBatteryType, kIOPSVoltageKey: 12345,
+                              kIOPSCurrentKey: -520, kIOPSTemperatureKey: 26]
+let batteryReadings = SlowTelemetry.batteryMeasurements([battery])
+check(batteryReadings.first { $0.unit == "V" }?.value == 12.345 &&
+      batteryReadings.first { $0.unit == "A" }?.value == -0.52 &&
+      batteryReadings.first { $0.unit == "°C" }?.value == 26,
+      "Public battery measurements preserve mV, signed mA and Celsius scales")
+check(SlowTelemetry.batteryMeasurements([[kIOPSTypeKey: kIOPSInternalBatteryType, kIOPSIsPresentKey: false,
+                                          kIOPSTemperatureKey: 27], [kIOPSTypeKey: kIOPSUPSType, kIOPSCurrentKey: 100]]).isEmpty &&
+      SlowTelemetry.batteryMeasurements([[kIOPSTypeKey: kIOPSInternalBatteryType, kIOPSTemperatureKey: 3400,
+                                          kIOPSVoltageKey: true, kIOPSCurrentKey: Double.nan]]).isEmpty,
+      "Reject UPS, absent sources and invalid or ambiguous battery values")
 let source = SlowTelemetry()
 var live = SystemDetail(uptimeSeconds: 30)
 source.update(uptime: 30, detail: &live)
 let readings = live.hardwareSensors ?? []
+print("Inventory by unit", Dictionary(grouping: readings, by: \.unit).mapValues(\.count),
+      "including", readings.filter { $0.inferredUnit == true }.count, "inferred channels")
 check(Set(readings.map(\.id)).count == readings.count, "Stable sensor identifiers must be unique")
-check(readings.allSatisfy { $0.value.isFinite && !$0.name.isEmpty && ["°C","V","W","A"].contains($0.unit) },
+check(readings.allSatisfy { $0.value.isFinite && !$0.name.isEmpty && ["°C","V","W","A","RPM"].contains($0.unit) },
       "Every sensor carries a finite measurement and an explicit unit")
 var cached = SystemDetail(uptimeSeconds: 35)
 source.update(uptime: 35, detail: &cached)

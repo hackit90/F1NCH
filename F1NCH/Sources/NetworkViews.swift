@@ -1,8 +1,8 @@
 import AppKit
 
 enum NetworkPage: Int, CaseIterable {
-    case traffic, connection, wifi, diagnostics, speedTest
-    var title: String { ["Traffic", "Connection", "Wi-Fi", "Diagnostics", "Speed Test"][rawValue] }
+    case traffic, connection, wifi, diagnostics, speedTest, incoming
+    var title: String { ["Traffic", "Connection", "Wi-Fi", "Diagnostics", "Speed Test", "Incoming"][rawValue] }
 }
 
 protocol NetworkDiagnosing: AnyObject {
@@ -214,6 +214,8 @@ final class NetworkDetailView: PanelView {
     private let secondary = NetworkInfoCard()
     private let selected = NetworkInfoCard()
     private let interfacePicker = NSPopUpButton()
+    private let interfaceControls = NSStackView()
+    private let moreCounters = NSButton(checkboxWithTitle:"More counters", target:nil, action:nil)
     private let gatewayPicker = NSPopUpButton()
     private let ping = NSButton(title:"Test gateway",target:nil,action:nil)
     private let trace = NSButton(title:"Trace to 1.1.1.1",target:nil,action:nil)
@@ -228,6 +230,7 @@ final class NetworkDetailView: PanelView {
     private var snapshot: NetworkSnapshot?
     private var page: NetworkPage = .traffic
     private var chosenInterface: String?
+    private var showsAdditionalCounters = false
     private var gateway: String? { gatewayPicker.selectedItem?.representedObject as? String }
     var onResize: (() -> Void)?
     var onSpeedRunningChange: (() -> Void)?
@@ -257,6 +260,16 @@ final class NetworkDetailView: PanelView {
         cancel.action = #selector(cancelTest)
         interfacePicker.target = self; interfacePicker.action = #selector(pickInterface)
         interfacePicker.setAccessibilityLabel("Inspect network interface")
+        moreCounters.target = self
+        moreCounters.action = #selector(toggleCounters)
+        moreCounters.setAccessibilityLabel("Show additional interface counters")
+        moreCounters.setContentHuggingPriority(.required, for:.horizontal)
+        moreCounters.setContentCompressionResistancePriority(.required, for:.horizontal)
+        interfaceControls.orientation = .horizontal
+        interfaceControls.alignment = .centerY
+        interfaceControls.spacing = 12
+        interfaceControls.addArrangedSubview(interfacePicker)
+        interfaceControls.addArrangedSubview(moreCounters)
         gatewayPicker.target = self; gatewayPicker.action = #selector(pickGateway)
         gatewayPicker.setAccessibilityLabel("Gateway address")
     }
@@ -303,6 +316,10 @@ final class NetworkDetailView: PanelView {
         chosenInterface = interfacePicker.selectedItem?.representedObject as? String
         render()
     }
+    @objc private func toggleCounters() {
+        showsAdditionalCounters = moreCounters.state == .on
+        render()
+    }
     @objc private func pickGateway() { clearTests(); render() }
     @objc private func cancelTest() {
         guard let operation = running else { return }
@@ -337,8 +354,9 @@ final class NetworkDetailView: PanelView {
     }
     private func render() {
         speed.isHidden = page != .speedTest
-        primary.isHidden = page == .traffic || page == .speedTest
-        secondary.isHidden = page == .traffic || page == .speedTest
+        let showsCards = page == .connection || page == .wifi || page == .diagnostics
+        primary.isHidden = !showsCards
+        secondary.isHidden = !showsCards
         selected.isHidden = page != .connection
         for b in [ping,trace,cancel] { b.isHidden = page != .diagnostics }
         if page != .diagnostics { primary.accessory = nil }
@@ -362,33 +380,53 @@ final class NetworkDetailView: PanelView {
         let routeNote = active ? "\(s.connectionType.title) · \(ifName)" : (s.connectionType == .unknown
             ? "Primary route configuration unavailable." : "No primary network interface. Local links may still be available.")
         let absent = s.connectionType == .unknown ? "Unavailable" : "No route"
-        primary.put("Current route",routeNote,"arrow.triangle.swap",[
-            .init("IPv4 interface",s.primaryIPv4Interface ?? absent),
-            .init("IPv4 gateway",s.ipv4Gateway ?? (s.primaryIPv4Interface == nil ? absent : "None reported")),
-            .init("IPv6 interface",s.primaryIPv6Interface ?? absent),
-            .init("IPv6 gateway",s.ipv6Gateway ?? (s.primaryIPv6Interface == nil ? absent : "None reported"))])
-        secondary.put("Local addresses","Primary connection and DNS servers","network",[
+        var routeFields: [NetworkField] = [.init("IPv4 interface",s.primaryIPv4Interface ?? absent)]
+        if let method = s.ipv4Configuration { routeFields.append(.init("IPv4 configuration",method)) }
+        routeFields.append(.init("IPv4 gateway",s.ipv4Gateway ?? (s.primaryIPv4Interface == nil ? absent : "None reported")))
+        routeFields.append(.init("IPv6 interface",s.primaryIPv6Interface ?? absent))
+        if let method = s.ipv6Configuration { routeFields.append(.init("IPv6 configuration",method)) }
+        routeFields.append(.init("IPv6 gateway",s.ipv6Gateway ?? (s.primaryIPv6Interface == nil ? absent : "None reported")))
+        primary.put("Current route",routeNote,"arrow.triangle.swap",routeFields)
+        var local: [NetworkField] = [
             .init("IPv4",lines(s.ipv4Addresses)),
             .init("IPv6",lines(s.ipv6Addresses)),
-            .init("DNS servers",lines(s.dnsServers))])
+            .init("DNS servers",lines(s.dnsServers))]
+        if let modes = s.webProxyModes { local.append(.init("Global web proxies",modes.isEmpty ? "None enabled" : modes.joined(separator:", "))) }
+        secondary.put("Local addresses","Primary connection and DNS servers","network",local)
         let links = s.links.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         let options = links.map { ("\($0.name)  ·  \($0.type.title)",$0.name) }
         let preferred = links.contains(where:{ $0.name == chosenInterface }) ? chosenInterface : s.primaryInterface
         updatePicker(interfacePicker,choices:options,preferred:preferred)
         chosenInterface = interfacePicker.selectedItem?.representedObject as? String
-        selected.accessory = options.isEmpty ? nil : interfacePicker
+        selected.accessory = options.isEmpty ? nil : interfaceControls
         guard let link = links.first(where:{ $0.name == chosenInterface }) else {
             selected.put("Interface details","No network interfaces were reported.","cable.connector",[])
             return
         }
         func count(_ n:UInt64?) -> String { n.map { $0.formatted() } ?? "Unavailable" }
-        selected.put("Interface details","Choose a link to inspect its addresses and packet counters.","cable.connector",[
+        var properties: [NetworkField] = [
             .init("Link state",link.isUp ? "Up" : "Down"),
             .init("MTU",link.mtu.map { "\($0) bytes" } ?? "Unavailable"),
             .init("Nominal link rate",link.linkRateBps.map { PanelValue.n(Double($0)/1_000_000,1)+" Mbps" } ?? "Unavailable"),
-            .init("IPv4 addresses",lines(link.ipv4Addresses)), .init("IPv6 addresses",lines(link.ipv6Addresses)),
+            .init("IPv4 addresses",lines(link.addressesWithPrefixes(link.ipv4Addresses))),
+            .init("IPv6 addresses",lines(link.addressesWithPrefixes(link.ipv6Addresses)))]
+        if let flags = link.flags, !flags.isEmpty {
+            properties.append(.init("Interface flags", flags.joined(separator:", ")))
+        }
+        var totals: [NetworkField] = [
             .init("Received packets",count(link.rxPackets)), .init("Sent packets",count(link.txPackets)),
-            .init("Receive errors",count(link.rxErrors)), .init("Send errors",count(link.txErrors))], splitAt: 5)
+            .init("Receive errors",count(link.rxErrors)), .init("Send errors",count(link.txErrors))]
+        moreCounters.isEnabled = link.traffic != nil
+        moreCounters.state = showsAdditionalCounters && moreCounters.isEnabled ? .on : .off
+        moreCounters.toolTip = moreCounters.isEnabled ? "Show byte totals, multicast packets and queue drops." : "No additional counters reported for this interface."
+        if moreCounters.state == .on, let traffic = link.traffic {
+            totals += [.init("Data received",PanelValue.bytes(traffic.rxBytes)), .init("Data sent",PanelValue.bytes(traffic.txBytes)),
+                       .init("Multicast received",count(traffic.rxMulticastPackets)), .init("Multicast sent",count(traffic.txMulticastPackets)),
+                       .init("Receive queue drops",count(traffic.rxQueueDrops)), .init("Send queue drops",count(traffic.txQueueDrops))]
+            if let collisions = traffic.collisions { totals.append(.init("Ethernet collisions",count(collisions))) }
+        }
+        selected.put("Interface details","Totals include traffic from before F1NCH opened.","cable.connector",
+                     properties + totals, splitAt: properties.count)
     }
 
     private func showWiFi() {
@@ -419,9 +457,11 @@ final class NetworkDetailView: PanelView {
         let noise = w.noiseDBm.map { "\($0) dBm" } ?? "Unavailable"
         let snr = w.snrDB.map { "\($0) dB" } ?? "Unavailable"
         let tx = w.txRateMbps.map { PanelValue.n($0,$0.rounded() == $0 ? 0 : 1) + " Mbps" } ?? "Unavailable"
-        secondary.put("Radio readings","A signal closer to 0 dBm is stronger.","waveform",[
+        var radio: [NetworkField] = [
             .init("Signal (RSSI)",signal), .init("Noise floor",noise),
-            .init("Signal to noise",snr), .init("Negotiated rate",tx)])
+            .init("Signal to noise",snr), .init("Negotiated rate",tx)]
+        if let power = w.transmitPowerMW { radio.append(.init("Transmit power","\(power) mW")) }
+        secondary.put("Radio readings","A signal closer to 0 dBm is stronger.","waveform",radio)
     }
 
     private func showDiagnostics() {
@@ -479,7 +519,7 @@ final class NetworkDetailView: PanelView {
             if place { c.frame = NSRect(x:x,y:y,width:width,height:h) }
             return h
         }
-        if page == .traffic { return 0 }
+        if page == .traffic || page == .incoming { return 0 }
         if page == .speedTest {
             let h = speed.height(at:width)
             if place { speed.frame = NSRect(x:0,y:0,width:width,height:h) }

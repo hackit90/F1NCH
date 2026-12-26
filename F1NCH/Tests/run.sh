@@ -11,7 +11,7 @@ sampling=(Sources/{Sampler,Telemetry,HardwareSensors}.swift)
 dashboard=("$sampling[@]" Sources/{Tray,TrayPanel}.swift Sources/Dashboard*.swift
            Sources/Network*.swift Sources/{InternetSpeedTest,SpeedTestHistory}.swift)
 if (( $# == 0 )); then
-    set -- History Cadence Sensors NetworkSnapshot NetworkProbe SpeedTest SpeedHistory Tray Processes Inspection
+    set -- History Cadence Sensors NetworkSnapshot Incoming Firewall Protection NetworkProbe SpeedTest SpeedHistory Tray Processes Inspection
 fi
 
 for suite in "$@"; do
@@ -20,9 +20,10 @@ for suite in "$@"; do
         Cadence) sources=("$sampling[@]" Sources/{History,Engine}.swift) ;;
         Sensors) sources=("$sampling[@]") ;;
         NetworkSnapshot|NetworkProbe) sources=("Sources/$suite.swift") ;;
+        Incoming|Firewall) sources=("Sources/Network$suite.swift") ;;
         SpeedTest) sources=(Sources/InternetSpeedTest.swift) ;;
         SpeedHistory) sources=(Sources/{InternetSpeedTest,SpeedTestHistory}.swift) ;;
-        Tray|Processes|Inspection) sources=("$dashboard[@]") ;;
+        Tray|Processes|Inspection|Protection) sources=("$dashboard[@]") ;;
         *) print -u2 "Unknown suite: $suite"; exit 2 ;;
     esac
     print -r -- "Running $suite"
