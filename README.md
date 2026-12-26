@@ -1,56 +1,71 @@
 # F1NCH
 
-**A native menu bar system monitor for macOS 13 and later.** F1NCH tracks CPU, GPU, memory, disk, network and hardware sensors. Click the menu bar readings for a live panel, or open the dashboard to inspect history and compare speed tests.
+A native macOS menu bar monitor for CPU, GPU, memory, storage, sensors and network activity. Pin a spike, follow the busiest process or check which apps are listening for connections.
 
-[Get F1NCH 5.3](https://github.com/hackit90/F1NCH/releases/tag/v5.3) · [Build from source](#build) · [App guide](F1NCH/README.md) · [MIT License](LICENSE)
+**[Download F1NCH 5.3 for Mac](https://github.com/hackit90/F1NCH/releases/download/v5.3/F1NCH-5.3-universal.dmg)** · [Release notes and checksum](https://github.com/hackit90/F1NCH/releases/tag/v5.3) · [User guide](F1NCH/README.md) · [Deutsch](README.de.md)
 
-**New in 5.3** · Search hardware readings by key or unit and compare their observed minimum and maximum. Network now shows address prefixes, queue drops, multicast traffic and Wi-Fi transmit power where available. Open [Incoming](F1NCH/README.md#incoming-connections) with **⇧⌘I** to monitor visible TCP listeners and likely inbound connections. Blocking new connections to a chosen app requires confirmation and administrator approval.
+macOS 13 or later · Apple silicon and Intel · Ad hoc signed, without Apple notarization
 
-**History and processes** · Pin a spike to compare the readings at that moment with the latest sample. Follow it from Overview into Compute, I/O, Network traffic or Sensors. **Copy** puts the readings, changes and UTC timestamps on the clipboard as a table.
+![F1NCH dashboard comparing a pinned CPU peak with live readings across CPU, disk and network charts](F1NCH/Previews/Peak-Moments.png)
 
-In **Processes**, search for an app to see the combined CPU and resident memory of matching processes. Select a process to follow it as rankings change. [See the process view](F1NCH/Previews/Processes.png) · [See a compact comparison](F1NCH/Previews/Comparison-Compact.png)
-
-![F1NCH dashboard inspecting three charts at the same time, using demonstration data](F1NCH/Previews/Peak-Moments.png)
-
-[Dark appearance](F1NCH/Previews/Overview-Dark.png) · [Light appearance](F1NCH/Previews/Overview-Light.png) · [Menu bar panel](F1NCH/Previews/Menu-Bar.png) · [Compact diagnostics](F1NCH/Previews/Diagnostics-Compact.png) · [Speed test](F1NCH/Previews/Speed-Test.png)
-
-All previews use generated readings. The [app guide](F1NCH/README.md) covers controls, the network helper, data storage and tests.
+[Light appearance](F1NCH/Previews/Overview-Light.png) · [Dark appearance](F1NCH/Previews/Overview-Dark.png) · [Menu bar panel](F1NCH/Previews/Menu-Bar.png) · [Compact comparison](F1NCH/Previews/Comparison-Compact.png)
 
 ## Install
 
-Download the Universal DMG from the [5.3 release](https://github.com/hackit90/F1NCH/releases/tag/v5.3), open it and drag F1NCH into Applications. Quit an older copy before replacing it. The disk image includes Apple silicon and Intel builds.
+1. Download the Universal DMG above. No GitHub account is needed. To [verify the download](F1NCH/Validation-5.3.md#verify-the-download), save `SHA256SUMS.txt` from the same release beside it.
+2. Quit any running copy of F1NCH, Fluxfinch or Studio Gauge. Open the disk image and drag **F1NCH** into **Applications**. Use the same Applications folder when upgrading.
+3. Open F1NCH from Applications. If macOS blocks the downloaded app, review [Apple’s guidance](https://support.apple.com/102445) or [build from source](#build).
 
-The app is ad-hoc signed and has no Apple notarization. macOS may prevent a downloaded copy from opening. You can [build locally](#build) or review [Apple’s first-open guidance](https://support.apple.com/102445).
+Click a menu bar reading to see the live panel. Shift-click it to jump to its dashboard page. Closing the window leaves monitoring in the menu bar. **Start at Login** is optional.
 
-Monitoring and history storage run locally. The optional gateway check, route trace and Cloudflare speed test send traffic when you start them. A speed test can transfer up to 250 MB.
+## Find what changed
 
-## Performance
+| Question | Where to look |
+| --- | --- |
+| What happened when the Mac slowed down? | [Overview → Peaks](F1NCH/README.md#investigate-a-spike) compares a point in the last 24 hours with live readings. |
+| Which process is using CPU or memory? | [Processes](F1NCH/README.md#follow-a-process) **⌘5** tracks a selected row as rankings change. |
+| How hot did a sensor get? | [Sensors](F1NCH/README.md#sensors) **⌘4** shows current, minimum and maximum readings. Search by name, key or unit. |
+| Is the problem on the local link? | [Network](F1NCH/README.md#network-diagnostics) **⌘6** shows interface errors, queue drops, Wi-Fi readings and gateway tests. |
+| Does latency rise during an upload? | [Speed Test](F1NCH/README.md#speed-test) **⇧⌘T** compares idle and loaded latency and saves completed results. |
+| Which app opened a port? | [Incoming](F1NCH/README.md#incoming-connections) **⇧⌘I** shows visible TCP listeners and likely incoming sessions when you turn on **Monitor**. |
 
-With all six menu bar graphs and values visible at ten-second intervals, F1NCH 5.1 used 26% less CPU time and 27% less physical memory than 5.0 in the benchmark. The CPU energy attributed to F1NCH fell 55%. These results average two 175-second runs per build.
+## New in 5.3
 
-[Download the interactive comparison](https://github.com/hackit90/F1NCH/releases/download/v5.1/F1NCH-5.1-Performance.html) · [Read the results and limitations](F1NCH/Validation.md) · [Reproduce the measurements](F1NCH/Tests/Performance/README.md)
+The sensor inventory discovers more read-only channels and marks inferred units. Network details include address prefixes, interface flags, multicast counts and Wi-Fi transmit power where available.
 
-Open the downloaded HTML file in a browser. It contains the charts and measurements and works offline. The comparison covers 5.0 and 5.1. [See the 5.2 validation notes](F1NCH/Validation-5.2.md) for the earlier history and process changes.
+![Incoming view with a new simulated connection, its local and remote addresses, and the selected app’s controls](F1NCH/Previews/Incoming.png)
+
+**Incoming** starts with socket monitoring off. It infers direction from a matching listener. You can [block new connections to a supported app](F1NCH/README.md#block-an-app) after confirmation and administrator authorization. The rule covers the whole app. Existing sessions may continue.
+
+All previews use demonstration data. [Sensor inventory](F1NCH/Previews/Sensors.png) · [Interface counters](F1NCH/Previews/Connection.png) · [Speed test](F1NCH/Previews/Speed-Test.png)
+
+## Data and permissions
+
+History stays on your Mac. The Incoming list clears when the view is hidden. Firewall rules persist in macOS until changed. Gateway checks, route traces and speed tests send traffic only when started. A full speed test can transfer about 242 MB of payload.
+
+[What is stored and shared](F1NCH/README.md#sampling-and-storage) · [Command-line reports](F1NCH/CLI.md) · [5.3 test coverage and limits](F1NCH/Validation-5.3.md)
 
 ## Build
 
-Install Apple’s Command Line Tools, then run the following commands in Terminal.
+Install Apple’s Command Line Tools. Run these commands in Terminal to build the tagged release.
 
 ```sh
-git clone https://github.com/hackit90/F1NCH.git
-cd F1NCH/F1NCH
-./build.sh
-open build/F1NCH.app
+git clone --branch v5.3 https://github.com/hackit90/F1NCH.git
+cd F1NCH
+./F1NCH/build.sh
+open F1NCH/build/F1NCH.app
 ```
 
-Run `./F1NCH/Tests/run.sh` to check the build on a Mac. The [app guide](F1NCH/README.md#verification) also covers the recorded UI tour.
-
-To build a Universal disk image in the repository folder, run `./F1NCH/package-dmg.sh .` from the repository root. Both builds default to ad-hoc signing. The deployment target is macOS 13 or later.
+From the same directory, run `./F1NCH/Tests/run.sh` for the regression suites or `./F1NCH/package-dmg.sh` to build a local disk image. Omit `--branch v5.3` to work on the latest source. [Build and signing options](F1NCH/README.md#build-and-run)
 
 ## Upgrading from Fluxfinch
 
-Quit the older app before opening F1NCH. The bundle identifier and local data locations remain the same. If you have installed the optional network helper, update it from the new disk image. The [release checks](F1NCH/Validation.md) document the tested upgrade.
+The bundle identifier and local history paths are unchanged. Check your history before removing the old app. If you use the optional network helper, [update it from the new disk image](F1NCH/CLI.md#optional-network-helper).
+
+## Performance
+
+The [5.0 and 5.1 comparison](F1NCH/Validation.md) covers earlier builds. It does not establish performance for 5.3. [Download the interactive report](https://github.com/hackit90/F1NCH/releases/download/v5.1/F1NCH-5.1-Performance.html) to open it offline, or [reproduce the measurements](F1NCH/Tests/Performance/README.md).
 
 ## License
 
-F1NCH is available under the [MIT License](LICENSE). You can use, copy, modify, distribute and sell copies, including modified versions. Keep the copyright and permission notices with copies or substantial portions of the software. The [third-party notices](F1NCH/Resources/ThirdPartyNotices.txt) credit Stats and swift-soc-metrics.
+[MIT](LICENSE). Keep the copyright and permission notices with copies or substantial portions of the software. [Third-party notices](F1NCH/Resources/ThirdPartyNotices.txt) credit Stats and swift-soc-metrics.
